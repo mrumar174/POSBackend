@@ -1,8 +1,9 @@
-﻿using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.ChangeTracking;
 using Microsoft.EntityFrameworkCore.Migrations;
 using POS.Entities.Catalog;
 using POS.Entities.Common;
+using POS.Entities.Customers;
 using POS.Entities.Entities.Catalog;
 using POS.Entities.Finance;
 using POS.Entities.Identity;
@@ -56,6 +57,10 @@ namespace POS.Entities.Data
         public DbSet<PurchaseReturnDetail> PurchaseReturnDetails => Set<PurchaseReturnDetail>();
         public DbSet<SupplierPayment> SupplierPayments => Set<SupplierPayment>();
 
+        // Customers & Credits
+        public DbSet<Customer> Customers => Set<Customer>();
+        public DbSet<CustomerCredit> CustomerCredits => Set<CustomerCredit>();
+
         // Sales
         public DbSet<Sale> Sales => Set<Sale>();
         public DbSet<SaleDetail> SaleDetails => Set<SaleDetail>();
@@ -77,6 +82,7 @@ namespace POS.Entities.Data
         public DbSet<PaymentMethod> PaymentMethods => Set<PaymentMethod>();
         public DbSet<CompanySettings> CompanySettings => Set<CompanySettings>();
         public DbSet<ProductBatch> ProductBatches => Set<ProductBatch>();
+
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
             modelBuilder.Entity<ProductBatch>(e =>
@@ -196,6 +202,10 @@ namespace POS.Entities.Data
             modelBuilder.Entity<Product>().HasIndex(x => new { x.TenantId, x.ProductCode }).IsUnique();
             modelBuilder.Entity<ProductBarcode>().HasIndex(x => new { x.TenantId, x.Barcode }).IsUnique();
             modelBuilder.Entity<ProductBarcode>().HasIndex(b => new { b.TenantId, b.Barcode }).IsUnique().HasFilter("[DeletedOn] IS NULL");
+            
+            modelBuilder.Entity<Customer>().HasIndex(x => new { x.TenantId, x.Name });
+            modelBuilder.Entity<CustomerCredit>().HasIndex(x => new { x.ShopId, x.CreditNo }).IsUnique();
+
             modelBuilder.Entity<Purchase>().HasIndex(x => new { x.ShopId, x.InvoiceNo }).IsUnique();
             modelBuilder.Entity<Sale>().HasIndex(x => new { x.ShopId, x.InvoiceNo }).IsUnique();
             modelBuilder.Entity<PurchaseReturn>().HasIndex(x => new { x.ShopId, x.ReturnNo }).IsUnique();
@@ -220,6 +230,11 @@ namespace POS.Entities.Data
                 .Property(x => x.TransactionType)
                 .HasConversion<string>()
                 .HasMaxLength(30);
+
+            modelBuilder.Entity<CustomerCredit>()
+                .Property(x => x.Type)
+                .HasConversion<string>()
+                .HasMaxLength(20);
 
             modelBuilder.Entity<Purchase>()
                 .Property(x => x.DiscountType)

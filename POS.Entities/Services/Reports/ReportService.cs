@@ -1,4 +1,5 @@
-﻿using Microsoft.EntityFrameworkCore;
+using POS.DTOs.Customers;
+using Microsoft.EntityFrameworkCore;
 using POS.DTOs.Reports;
 using POS.Entities.Data;
 using POS.Entities.IServices.Reports;
@@ -701,6 +702,78 @@ namespace POS.Entities.Services.Reports
                 TotalExpenses = totalExpenses,
                 ByCategory = byCategory,
                 DailyBreakdown = dailyBreakdown
+            };
+        }
+
+        public async Task<List<CustomerDueReportRowDto>> GetCustomerDuesAsync(int? minDaysOverdue)
+        {
+            var today = DateTime.Today;
+
+            var customers = await _db.Customers
+                .Include(c => c.Credits)
+                .Include(c => c.Sales)
+                .ToListAsync();
+
+            var result = new List<CustomerDueReportRowDto>();
+
+            foreach (var customer in customers)
+            {
+                var unpaidSales = customer.Sales.Where(s => s.DueAmount > 0).ToList();
+                var totalCredit = customer.Credits.Where(c => c.Type == CustomerCreditType.Credit).Sum(c => c.Amount);
+                var totalPaid = customer.Credits.Where(c => c.Type == CustomerCreditType.Payment).Sum(c => c.Amount);
+                var currentBalance = customer.OpeningBalance + totalCredit - totalPaid;
+
+                if (currentBalance <= 0 && unpaidSales.Count == 0)
+                    continue;
+
+                DateTime? oldest = unpaidSales.Any() ? unpaidSales.Min(s => s.SaleDate) : (customer.OpeningBalance > 0 ? customer.AddedOn : null);
+                var daysOverdue = oldest.HasValue ? (int)(today - oldest.Value).TotalDays : 0;
+
+                if (minDaysOverdue.HasValue && daysOverdue < minDaysOverdue.Value)
+                    continue;
+
+                result.Add(new CustomerDueReportRowDto
+                {
+                    CustomerId = customer.Id,
+                    CustomerName = customer.Name,
+                    ContactNo = customer.Phone,
+                    UnpaidInvoiceCount = unpaidSales.Count,
+                    TotalSales = customer.Sales.Sum(s => s.GrandTotal),
+                    TotalCredit = totalCredit,
+                    TotalPaid = totalPaid,
+                    CurrentBalance = currentBalance,
+                    CreditLimit = customer.CreditLimit,
+                    OldestUnpaidInvoiceDate = oldest,
+                    DaysOverdue = daysOverdue
+                });
+            }
+
+            return result.OrderByDescending(r => r.CurrentBalance).ToList();
+        }
+
+        public async Task<CustomerCreditSummaryReportDto> GetCustomerCreditSummaryAsync(DateTime? fromDate, DateTime? toDate)
+        {
+            var qCredits = _db.CustomerCredits.AsQueryable();
+
+            if (fromDate.HasValue)
+                qCredits = qCredits.Where(c => c.TransactionDate >= fromDate.Value.Date);
+            if (toDate.HasValue)
+                qCredits = qCredits.Where(c => c.TransactionDate < toDate.Value.Date.AddDays(1));
+
+            var creditList = await qCredits.ToListAsync();
+
+            var totalCreditGiven = creditList.Where(c => c.Type == CustomerCreditType.Credit).Sum(c => c.Amount);
+            var totalPaymentReceived = creditList.Where(c => c.Type == CustomerCreditType.Payment).Sum(c => c.Amount);
+
+            var dues = await GetCustomerDuesAsync(null);
+
+            return new CustomerCreditSummaryReportDto
+            {
+                TotalCreditGiven = totalCreditGiven,
+                TotalPaymentReceived = totalPaymentReceived,
+                NetOutstandingBalance = dues.Sum(d => d.CurrentBalance),
+                TotalCustomersWithDue = dues.Count(d => d.CurrentBalance > 0),
+                Rows = dues
             };
         }
     }

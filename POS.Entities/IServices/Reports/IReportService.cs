@@ -1,4 +1,4 @@
-﻿using POS.DTOs.Reports;
+using POS.DTOs.Reports;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -24,6 +24,10 @@ namespace POS.Entities.IServices.Reports
         Task<List<CategorySalesReportRowDto>> GetSalesByCategoryAsync(DateTime? fromDate, DateTime? toDate);
         Task<ProfitSummaryReportDto> GetProfitReportAsync(DateTime? fromDate, DateTime? toDate, int? categoryId);
         Task<List<CashierPerformanceRowDto>> GetCashierPerformanceAsync(DateTime? fromDate, DateTime? toDate);
+
+        // Customer Credits and Dues Reports
+        Task<List<CustomerDueReportRowDto>> GetCustomerDuesAsync(int? minDaysOverdue);
+        Task<CustomerCreditSummaryReportDto> GetCustomerCreditSummaryAsync(DateTime? fromDate, DateTime? toDate);
 
         // Requires Expenses module — remove if Expense/ExpenseCategory don't exist
         Task<ExpenseSummaryReportDto> GetExpenseReportAsync(DateTime? fromDate, DateTime? toDate);

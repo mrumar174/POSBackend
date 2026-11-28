@@ -2,6 +2,7 @@
 using POS.DTOs.Common;
 using POS.DTOs.Sales;
 using POS.Entities.Common;
+using POS.Entities.Customers;
 using POS.Entities.Data;
 using POS.Entities.Inventory;
 using POS.Entities.IServices;
@@ -17,7 +18,6 @@ namespace POS.Entities.Services.Sales
         private readonly ICurrentUserService _currentUser;
         private readonly IStockService _stockService;
         private readonly IBatchService _batchService;
-
 
         public SaleService(
             ApplicationDbContext db, 
@@ -40,6 +40,7 @@ namespace POS.Entities.Services.Sales
                 {
                     Id = s.Id,
                     InvoiceNo = s.InvoiceNo,
+                    CustomerId = s.CustomerId,
                     CustomerName = s.CustomerName,
                     SaleDate = s.SaleDate,
                     SubTotal = s.SubTotal,
@@ -110,6 +111,7 @@ namespace POS.Entities.Services.Sales
                 var sale = new Sale
                 {
                     InvoiceNo = invoiceNo,
+                    CustomerId = dto.CustomerId,
                     CustomerName = dto.CustomerName,
                     SaleDate = dto.SaleDate,
                     SubTotal = subTotal,
@@ -136,6 +138,24 @@ namespace POS.Entities.Services.Sales
                 await _db.SaveChangesAsync();
 
                 ApplyStockTransactions(sale);
+
+                // If customer is selected and there is a due/credit amount, record customer credit
+                if (sale.CustomerId.HasValue && sale.DueAmount > 0)
+                {
+                    var creditNo = await GenerateNextCreditNoAsync(shopId);
+                    _db.CustomerCredits.Add(new CustomerCredit
+                    {
+                        CreditNo = creditNo,
+                        CustomerId = sale.CustomerId.Value,
+                        SaleId = sale.Id,
+                        TransactionDate = sale.SaleDate,
+                        Type = CustomerCreditType.Credit,
+                        Amount = sale.DueAmount,
+                        Remarks = $"Credit on Sale #{invoiceNo}",
+                        TenantId = _currentUser.TenantId,
+                        ShopId = shopId
+                    });
+                }
 
                 await _db.SaveChangesAsync();
                 await transaction.CommitAsync();
@@ -188,9 +208,7 @@ namespace POS.Entities.Services.Sales
                     }
                 }
 
-                // NEW: allocate batches (FEFO) once per product, using total demand.
-                // Old stock rows are already removed and saved above, so the quantities
-                // from this sale's previous version are available to be re-allocated.
+                // Allocate batches (FEFO) once per product, using total demand.
                 var slotsByProduct = await AllocateBatchesAsync(
                     productDemands.Select(d => (d.ProductId, d.TotalQuantity)));
 
@@ -199,6 +217,7 @@ namespace POS.Entities.Services.Sales
 
                 var (subTotal, grandTotal) = CalculateTotals(dto.Items, dto.DiscountType, dto.DiscountValue, dto.Tax, out var headerDiscount);
 
+                sale.CustomerId = dto.CustomerId;
                 sale.CustomerName = dto.CustomerName;
                 sale.SaleDate = dto.SaleDate;
                 sale.SubTotal = subTotal;
@@ -218,6 +237,41 @@ namespace POS.Entities.Services.Sales
                     var allocations = TakeAllocations(slotsByProduct[item.ProductId], item.Quantity);
                     foreach (var detail in BuildDetails(item, allocations))
                         sale.SaleDetails.Add(detail);
+                }
+
+                // Sync customer credit record
+                var existingCredit = await _db.CustomerCredits
+                    .IgnoreQueryFilters()
+                    .FirstOrDefaultAsync(c => c.SaleId == sale.Id && c.Type == CustomerCreditType.Credit && c.IsActive);
+
+                if (sale.CustomerId.HasValue && sale.DueAmount > 0)
+                {
+                    if (existingCredit != null)
+                    {
+                        existingCredit.CustomerId = sale.CustomerId.Value;
+                        existingCredit.Amount = sale.DueAmount;
+                        existingCredit.TransactionDate = sale.SaleDate;
+                    }
+                    else
+                    {
+                        var creditNo = await GenerateNextCreditNoAsync(sale.ShopId);
+                        _db.CustomerCredits.Add(new CustomerCredit
+                        {
+                            CreditNo = creditNo,
+                            CustomerId = sale.CustomerId.Value,
+                            SaleId = sale.Id,
+                            TransactionDate = sale.SaleDate,
+                            Type = CustomerCreditType.Credit,
+                            Amount = sale.DueAmount,
+                            Remarks = $"Credit on Sale #{sale.InvoiceNo}",
+                            TenantId = _currentUser.TenantId,
+                            ShopId = sale.ShopId
+                        });
+                    }
+                }
+                else if (existingCredit != null)
+                {
+                    _db.CustomerCredits.Remove(existingCredit);
                 }
 
                 await _db.SaveChangesAsync();
@@ -254,6 +308,12 @@ namespace POS.Entities.Services.Sales
                     .Where(s => s.ReferenceType == "Sale" && s.ReferenceId == id)
                     .ToListAsync();
 
+                // Remove associated customer credit rows
+                var creditRows = await _db.CustomerCredits
+                    .Where(c => c.SaleId == id)
+                    .ToListAsync();
+                _db.CustomerCredits.RemoveRange(creditRows);
+
                 _db.StockTransactions.RemoveRange(stockRows);
                 _db.SaleDetails.RemoveRange(sale.SaleDetails);
                 _db.Sales.Remove(sale);
@@ -266,6 +326,26 @@ namespace POS.Entities.Services.Sales
                 await transaction.RollbackAsync();
                 throw;
             }
+        }
+
+        private async Task<string> GenerateNextCreditNoAsync(int shopId)
+        {
+            var latest = await _db.CustomerCredits
+                .IgnoreQueryFilters()
+                .Where(c => c.ShopId == shopId && c.CreditNo.StartsWith("CCR"))
+                .OrderByDescending(c => c.Id)
+                .Select(c => c.CreditNo)
+                .FirstOrDefaultAsync();
+
+            var nextNum = 1;
+            if (latest != null && latest.Length > 4)
+            {
+                var suffix = latest.Substring(4);
+                if (int.TryParse(suffix, out var num))
+                    nextNum = num + 1;
+            }
+
+            return $"CCR-{nextNum:D5}";
         }
 
         private void ApplyStockTransactions(Sale sale)
@@ -361,8 +441,7 @@ namespace POS.Entities.Services.Sales
             return $"{prefix}-{(maxNumber + 1):D5}";
         }
 
-        // Allocate once per PRODUCT (total demand), not per line. Otherwise two lines of the
-        // same product would both claim the same batch, because nothing is saved yet.
+        // Allocate once per PRODUCT (total demand), not per line.
         private async Task<Dictionary<int, List<AllocationSlot>>> AllocateBatchesAsync(
             IEnumerable<(int ProductId, decimal TotalQuantity)> demands)
         {
@@ -384,7 +463,6 @@ namespace POS.Entities.Services.Sales
             return result;
         }
 
-        // Hand each sale line its share of the product's allocation, in FEFO order.
         private static List<BatchAllocation> TakeAllocations(List<AllocationSlot> slots, decimal quantity)
         {
             var result = new List<BatchAllocation>();
@@ -401,9 +479,6 @@ namespace POS.Entities.Services.Sales
             return result;
         }
 
-        // One sale line can span several batches, so it becomes one SaleDetail per allocation.
-        // Flat discount and tax are split proportionally (the last piece takes the remainder, so
-        // the line still adds up exactly). Percentage and per-piece discounts apply as they are.
         private static List<SaleDetail> BuildDetails(CreateSaleDetailDto item, List<BatchAllocation> allocations)
         {
             var details = new List<SaleDetail>();
@@ -444,6 +519,7 @@ namespace POS.Entities.Services.Sales
             }
             return details;
         }
+
         private sealed class AllocationSlot
         {
             public int? BatchId { get; init; }
