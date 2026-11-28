@@ -1,3 +1,5 @@
+using POS.DTOs.Purchasing;
+
 namespace POS.DTOs.Sales
 {
     // ---------- Sale ----------
@@ -32,6 +34,7 @@ namespace POS.DTOs.Sales
     {
         public int Id { get; set; }
         public string InvoiceNo { get; set; } = default!;
+        public int? CustomerId { get; set; }
         public string? CustomerName { get; set; }
         public DateTime SaleDate { get; set; }
         public decimal SubTotal { get; set; }
@@ -52,6 +55,7 @@ namespace POS.DTOs.Sales
     // InvoiceNo generated server-side per Shop, same reasoning as Purchase.
     public class CreateSaleDto
     {
+        public int? CustomerId { get; set; }
         public string? CustomerName { get; set; }
         public DateTime SaleDate { get; set; }
         public DiscountType DiscountType { get; set; } = DiscountType.Flat;

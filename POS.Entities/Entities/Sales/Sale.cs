@@ -1,4 +1,5 @@
 using POS.Entities.Common;
+using POS.Entities.Customers;
 using POS.Entities.Settings;
 
 namespace POS.Entities.Sales
@@ -11,6 +12,8 @@ namespace POS.Entities.Sales
     public class Sale : ShopAuditableEntity
     {
         public string InvoiceNo { get; set; } = default!;
+        public int? CustomerId { get; set; }
+        public Customer? Customer { get; set; }
         public string? CustomerName { get; set; }
         public DateTime SaleDate { get; set; } = DateTime.Now;
         public decimal SubTotal { get; set; }
@@ -30,5 +33,6 @@ namespace POS.Entities.Sales
 
         public ICollection<SaleDetail> SaleDetails { get; set; } = new List<SaleDetail>();
         public ICollection<SaleReturn> SaleReturns { get; set; } = new List<SaleReturn>();
+        public ICollection<CustomerCredit> CustomerCredits { get; set; } = new List<CustomerCredit>();
     }
 }

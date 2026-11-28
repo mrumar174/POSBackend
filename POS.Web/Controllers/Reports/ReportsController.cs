@@ -1,4 +1,4 @@
-﻿using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using POS.DTOs.Reports;
 using POS.Entities.IServices;
@@ -55,7 +55,8 @@ namespace POS.Web.Controllers
 
         [HttpGet("tax")]
         [ProducesResponseType(typeof(TaxReportDto), StatusCodes.Status200OK)]
-        public async Task<ActionResult<TaxReportDto>> GetTaxReport([FromQuery] DateTime? fromDate, [FromQuery] DateTime? toDate)
+        public async Task<ActionResult<TaxReportDto>> GetTaxReport(
+            [FromQuery] DateTime? fromDate, [FromQuery] DateTime? toDate)
             => Ok(await _reportService.GetTaxReportAsync(fromDate, toDate));
 
         // ---- Requires Sales module — remove if Sale/SaleDetail don't exist ----
@@ -90,6 +91,19 @@ namespace POS.Web.Controllers
         public async Task<ActionResult<List<CashierPerformanceRowDto>>> GetCashierPerformance(
             [FromQuery] DateTime? fromDate, [FromQuery] DateTime? toDate)
             => Ok(await _reportService.GetCashierPerformanceAsync(fromDate, toDate));
+
+        // ---- Customer Credits and Dues Reports ----
+
+        [HttpGet("customer-dues")]
+        [ProducesResponseType(typeof(List<CustomerDueReportRowDto>), StatusCodes.Status200OK)]
+        public async Task<ActionResult<List<CustomerDueReportRowDto>>> GetCustomerDues([FromQuery] int? minDaysOverdue)
+            => Ok(await _reportService.GetCustomerDuesAsync(minDaysOverdue));
+
+        [HttpGet("customer-credits-summary")]
+        [ProducesResponseType(typeof(CustomerCreditSummaryReportDto), StatusCodes.Status200OK)]
+        public async Task<ActionResult<CustomerCreditSummaryReportDto>> GetCustomerCreditsSummary(
+            [FromQuery] DateTime? fromDate, [FromQuery] DateTime? toDate)
+            => Ok(await _reportService.GetCustomerCreditSummaryAsync(fromDate, toDate));
 
         // ---- Requires Expenses module — remove if Expense/ExpenseCategory don't exist ----
 
