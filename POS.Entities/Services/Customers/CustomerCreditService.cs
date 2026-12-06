@@ -93,7 +93,7 @@ namespace POS.Entities.Services.Customers
         public async Task<List<CustomerUnpaidSaleDto>> GetUnpaidSalesAsync(int customerId)
         {
             return await _db.Sales
-                .Where(s => s.CustomerId == customerId && s.DueAmount > 0)
+                .Where(s => s.CustomerId == customerId && s.Status == Common.SaleStatus.Completed && s.DueAmount > 0)
                 .OrderByDescending(s => s.SaleDate)
                 .Select(s => new CustomerUnpaidSaleDto
                 {

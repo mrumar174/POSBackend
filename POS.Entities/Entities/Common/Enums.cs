@@ -52,4 +52,22 @@ namespace POS.Entities.Common
         PerPiece = 2,
         Flat = 3
     }
+
+    public enum SaleStatus
+    {
+        Completed = 1,
+        Held = 2
+    }
+
+    public enum RegisterSessionStatus
+    {
+        Open = 1,
+        Closed = 2
+    }
+
+    public enum RegisterCashMovementType
+    {
+        CashIn = 1,
+        CashOut = 2
+    }
 }

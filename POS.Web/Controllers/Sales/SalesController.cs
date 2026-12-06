@@ -23,6 +23,11 @@ namespace POS.Web.Controllers
         public async Task<ActionResult<List<SaleDto>>> GetAll()
             => Ok(await _saleService.GetAllAsync());
 
+        [HttpGet("held")]
+        [ProducesResponseType(typeof(List<SaleDto>), StatusCodes.Status200OK)]
+        public async Task<ActionResult<List<SaleDto>>> GetHeld()
+            => Ok(await _saleService.GetHeldAsync());
+
         [HttpGet("{id:int}")]
         [ProducesResponseType(typeof(SaleDto), StatusCodes.Status200OK)]
         [ProducesResponseType(StatusCodes.Status404NotFound)]

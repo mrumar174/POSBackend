@@ -1,4 +1,4 @@
-using POS.DTOs.Customers;
+﻿using POS.DTOs.Customers;
 using Microsoft.EntityFrameworkCore;
 using POS.DTOs.Reports;
 using POS.Entities.Data;
@@ -425,7 +425,7 @@ namespace POS.Entities.Services.Reports
 
             // ---- Uncomment once Sale exists, matching this exact shape: ----
             // var sales = await _db.Sales
-            //     .Where(s => s.SaleDate >= from && s.SaleDate < toExclusive)
+            //     .Where(s => s.Status == Common.SaleStatus.Completed && s.SaleDate >= from && s.SaleDate < toExclusive)
             //     .Select(s => new { s.SaleDate, s.Tax })
             //     .ToListAsync();
             // var salesTaxByDay = sales
@@ -471,7 +471,7 @@ namespace POS.Entities.Services.Reports
             var (from, toExclusive) = ResolveRange(fromDate, toDate);
 
             var sales = await _db.Sales
-                .Where(s => s.SaleDate >= from && s.SaleDate < toExclusive)
+                .Where(s => s.Status == Common.SaleStatus.Completed && s.SaleDate >= from && s.SaleDate < toExclusive)
                 .Select(s => new { s.SaleDate, s.SubTotal, s.Discount, s.Tax, s.GrandTotal, s.PaidAmount })
                 .ToListAsync();
 
@@ -514,7 +514,7 @@ namespace POS.Entities.Services.Reports
             var query = _db.SaleDetails
                 .Include(d => d.Sale)
                 .Include(d => d.Product).ThenInclude(p => p.Category)
-                .Where(d => d.Sale.SaleDate >= from && d.Sale.SaleDate < toExclusive);
+                .Where(d => d.Sale.Status == Common.SaleStatus.Completed && d.Sale.SaleDate >= from && d.Sale.SaleDate < toExclusive);
 
             if (categoryId.HasValue)
                 query = query.Where(d => d.Product.CategoryId == categoryId.Value);
@@ -550,7 +550,7 @@ namespace POS.Entities.Services.Reports
             var rows = await _db.SaleDetails
                 .Include(d => d.Sale)
                 .Include(d => d.Product).ThenInclude(p => p.Category)
-                .Where(d => d.Sale.SaleDate >= from && d.Sale.SaleDate < toExclusive)
+                .Where(d => d.Sale.Status == Common.SaleStatus.Completed && d.Sale.SaleDate >= from && d.Sale.SaleDate < toExclusive)
                 .GroupBy(d => new { d.Product.CategoryId, d.Product.Category.Name })
                 .Select(g => new CategorySalesReportRowDto
                 {
@@ -575,7 +575,7 @@ namespace POS.Entities.Services.Reports
             var query = _db.SaleDetails
                 .Include(d => d.Sale)
                 .Include(d => d.Product)
-                .Where(d => d.Sale.SaleDate >= from && d.Sale.SaleDate < toExclusive);
+                .Where(d => d.Sale.Status == Common.SaleStatus.Completed && d.Sale.SaleDate >= from && d.Sale.SaleDate < toExclusive);
 
             if (categoryId.HasValue)
                 query = query.Where(d => d.Product.CategoryId == categoryId.Value);
@@ -629,7 +629,7 @@ namespace POS.Entities.Services.Reports
             var (from, toExclusive) = ResolveRange(fromDate, toDate);
 
             var sales = await _db.Sales
-                .Where(s => s.SaleDate >= from && s.SaleDate < toExclusive && s.AddedBy.HasValue)
+                .Where(s => s.Status == Common.SaleStatus.Completed && s.SaleDate >= from && s.SaleDate < toExclusive && s.AddedBy.HasValue)
                 .Select(s => new { s.AddedBy, s.GrandTotal })
                 .ToListAsync();
 

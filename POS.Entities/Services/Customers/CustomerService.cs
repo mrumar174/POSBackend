@@ -136,7 +136,7 @@ namespace POS.Entities.Services.Customers
             // 2. Sales
             var sales = await _db.Sales
                 .Include(s => s.PaymentMethod)
-                .Where(s => s.CustomerId == customerId)
+                .Where(s => s.CustomerId == customerId && s.Status == Common.SaleStatus.Completed)
                 .ToListAsync();
 
             foreach (var sale in sales)

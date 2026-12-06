@@ -2,7 +2,29 @@ using POS.DTOs.Purchasing;
 
 namespace POS.DTOs.Sales
 {
+    public enum SaleStatus
+    {
+        Completed = 1,
+        Held = 2
+    }
+
     // ---------- Sale ----------
+    public class SalePaymentDto
+    {
+        public int Id { get; set; }
+        public int PaymentMethodId { get; set; }
+        public string? PaymentMethodName { get; set; }
+        public decimal Amount { get; set; }
+        public string? ReferenceNo { get; set; }
+    }
+
+    public class CreateSalePaymentDto
+    {
+        public int PaymentMethodId { get; set; }
+        public decimal Amount { get; set; }
+        public string? ReferenceNo { get; set; }
+    }
+
     public class SaleDetailDto
     {
         public int Id { get; set; }
@@ -48,8 +70,11 @@ namespace POS.DTOs.Sales
         public decimal ChangeAmount { get; set; }
         public int? PaymentMethodId { get; set; }
         public string? PaymentMethodName { get; set; }
+        public SaleStatus Status { get; set; } = SaleStatus.Completed;
+        public string? HoldReference { get; set; }
         public string? Remarks { get; set; }
         public List<SaleDetailDto> Items { get; set; } = new();
+        public List<SalePaymentDto> Payments { get; set; } = new();
     }
 
     // InvoiceNo generated server-side per Shop, same reasoning as Purchase.
@@ -63,8 +88,11 @@ namespace POS.DTOs.Sales
         public decimal Tax { get; set; }
         public decimal PaidAmount { get; set; }
         public int? PaymentMethodId { get; set; }
+        public bool IsHeld { get; set; }
+        public string? HoldReference { get; set; }
         public string? Remarks { get; set; }
         public List<CreateSaleDetailDto> Items { get; set; } = new();
+        public List<CreateSalePaymentDto> Payments { get; set; } = new();
     }
 
     // ---------- SaleReturn ----------

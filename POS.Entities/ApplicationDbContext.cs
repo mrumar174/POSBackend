@@ -64,6 +64,7 @@ namespace POS.Entities.Data
         // Sales
         public DbSet<Sale> Sales => Set<Sale>();
         public DbSet<SaleDetail> SaleDetails => Set<SaleDetail>();
+        public DbSet<SalePayment> SalePayments => Set<SalePayment>();
         public DbSet<SaleReturn> SaleReturns => Set<SaleReturn>();
         public DbSet<SaleReturnDetail> SaleReturnDetails => Set<SaleReturnDetail>();
 
@@ -77,6 +78,8 @@ namespace POS.Entities.Data
         public DbSet<Expense> Expenses => Set<Expense>();
         public DbSet<CashTransaction> CashTransactions => Set<CashTransaction>();
         public DbSet<DailyCashClosing> DailyCashClosings => Set<DailyCashClosing>();
+        public DbSet<RegisterSession> RegisterSessions => Set<RegisterSession>();
+        public DbSet<RegisterCashMovement> RegisterCashMovements => Set<RegisterCashMovement>();
 
         // Settings
         public DbSet<PaymentMethod> PaymentMethods => Set<PaymentMethod>();
@@ -215,6 +218,7 @@ namespace POS.Entities.Data
             modelBuilder.Entity<SupplierPayment>().HasIndex(x => new { x.ShopId, x.PaymentNo }).IsUnique();
             modelBuilder.Entity<CashTransaction>().HasIndex(x => new { x.ShopId, x.TransactionNo }).IsUnique();
             modelBuilder.Entity<DailyCashClosing>().HasIndex(x => new { x.ShopId, x.ClosingDate }).IsUnique();
+            modelBuilder.Entity<RegisterSession>().HasIndex(x => new { x.ShopId, x.SessionNo }).IsUnique();
             modelBuilder.Entity<CashTransaction>().HasIndex(x => new { x.ShopId, x.TransactionDate });
 
             // ---------------------------------------------------------------
@@ -243,6 +247,21 @@ namespace POS.Entities.Data
 
             modelBuilder.Entity<PurchaseDetail>()
                 .Property(x => x.DiscountType)
+                .HasConversion<string>()
+                .HasMaxLength(20);
+
+            modelBuilder.Entity<Sale>()
+                .Property(x => x.Status)
+                .HasConversion<string>()
+                .HasMaxLength(20);
+
+            modelBuilder.Entity<RegisterSession>()
+                .Property(x => x.Status)
+                .HasConversion<string>()
+                .HasMaxLength(20);
+
+            modelBuilder.Entity<RegisterCashMovement>()
+                .Property(x => x.Type)
                 .HasConversion<string>()
                 .HasMaxLength(20);
 

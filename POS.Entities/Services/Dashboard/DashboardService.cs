@@ -33,10 +33,10 @@ namespace POS.Entities.Services.Dashboard
             // Fire independent aggregation queries concurrently where possible
 
             // 1. Core KPIs
-            var todaySalesQuery = await _db.Sales.Where(s => s.SaleDate >= today).ToListAsync();
-            var yesterdaySalesQuery = await _db.Sales.Where(s => s.SaleDate >= yesterday && s.SaleDate < today).ToListAsync();
-            var thisMonthSalesQuery = await _db.Sales.Where(s => s.SaleDate >= firstOfThisMonth).ToListAsync();
-            var lastMonthSalesQuery = await _db.Sales.Where(s => s.SaleDate >= firstOfLastMonth && s.SaleDate < firstOfThisMonth).ToListAsync();
+            var todaySalesQuery = await _db.Sales.Where(s => s.Status == SaleStatus.Completed && s.SaleDate >= today).ToListAsync();
+            var yesterdaySalesQuery = await _db.Sales.Where(s => s.Status == SaleStatus.Completed && s.SaleDate >= yesterday && s.SaleDate < today).ToListAsync();
+            var thisMonthSalesQuery = await _db.Sales.Where(s => s.Status == SaleStatus.Completed && s.SaleDate >= firstOfThisMonth).ToListAsync();
+            var lastMonthSalesQuery = await _db.Sales.Where(s => s.Status == SaleStatus.Completed && s.SaleDate >= firstOfLastMonth && s.SaleDate < firstOfThisMonth).ToListAsync();
 
             dto.Kpis.TodaySales = todaySalesQuery.Sum(s => s.GrandTotal);
             dto.Kpis.TodayInvoiceCount = todaySalesQuery.Count;
@@ -49,7 +49,7 @@ namespace POS.Entities.Services.Dashboard
 
             // This Month Profit: Revenue - (Qty * CurrentPurchasePrice)
             dto.Kpis.ThisMonthProfit = await _db.SaleDetails
-                .Where(d => d.Sale.SaleDate >= firstOfThisMonth)
+                .Where(d => d.Sale.Status == SaleStatus.Completed && d.Sale.SaleDate >= firstOfThisMonth)
                 .SumAsync(d => d.Total - (d.Quantity * d.Product.PurchasePrice));
 
             // 2. Inventory KPIs & Low Stock
@@ -105,7 +105,7 @@ namespace POS.Entities.Services.Dashboard
 
             // 4. Sales Trend (Last 30 Days)
             var rawTrend = await _db.Sales
-                .Where(s => s.SaleDate >= thirtyDaysAgo)
+                .Where(s => s.Status == SaleStatus.Completed && s.SaleDate >= thirtyDaysAgo)
                 .GroupBy(s => s.SaleDate.Date)
                 .Select(g => new { Date = g.Key, Sales = g.Sum(s => s.GrandTotal) })
                 .ToDictionaryAsync(g => g.Date, g => g.Sales);
@@ -122,7 +122,7 @@ namespace POS.Entities.Services.Dashboard
 
             // 5. Category Share (This Month)
             var catSales = await _db.SaleDetails
-                .Where(d => d.Sale.SaleDate >= firstOfThisMonth)
+                .Where(d => d.Sale.Status == SaleStatus.Completed && d.Sale.SaleDate >= firstOfThisMonth)
                 .GroupBy(d => d.Product.Category.Name)
                 .Select(g => new { CategoryName = g.Key, Revenue = g.Sum(d => d.Total) })
                 .ToListAsync();
@@ -139,7 +139,7 @@ namespace POS.Entities.Services.Dashboard
 
             // 6. Top Products (This Month)
             dto.TopProducts = await _db.SaleDetails
-                .Where(d => d.Sale.SaleDate >= firstOfThisMonth)
+                .Where(d => d.Sale.Status == SaleStatus.Completed && d.Sale.SaleDate >= firstOfThisMonth)
                 .GroupBy(d => new { d.ProductId, d.Product.Name })
                 .Select(g => new DashboardTopProductDto
                 {
@@ -155,6 +155,7 @@ namespace POS.Entities.Services.Dashboard
             // 7. Recent Sales
             dto.RecentSales = await _db.Sales
                 .Include(s => s.PaymentMethod)
+                .Where(s => s.Status == SaleStatus.Completed)
                 .OrderByDescending(s => s.SaleDate).ThenByDescending(s => s.Id)
                 .Take(10)
                 .Select(s => new DashboardRecentSaleDto
@@ -167,11 +168,11 @@ namespace POS.Entities.Services.Dashboard
                     PaymentMethodName = s.PaymentMethod != null ? s.PaymentMethod.Name : "N/A"
                 }).ToListAsync();
 
-            // 8. Payment Method Breakdown (Today)
-            var pmSales = await _db.Sales
-                .Where(s => s.SaleDate >= today && s.PaymentMethodId != null)
-                .GroupBy(s => s.PaymentMethod!.Name)
-                .Select(g => new { Method = g.Key, Amount = g.Sum(s => s.PaidAmount) }) // Using PaidAmount for method breakdown
+            // 8. Payment Method Breakdown (Today) — aggregates split payments from SalePayments
+            var pmSales = await _db.SalePayments
+                .Where(p => p.Sale.Status == SaleStatus.Completed && p.Sale.SaleDate >= today)
+                .GroupBy(p => p.PaymentMethod.Name)
+                .Select(g => new { Method = g.Key, Amount = g.Sum(p => p.Amount) })
                 .ToListAsync();
 
             var totalPmSales = pmSales.Sum(p => p.Amount);
