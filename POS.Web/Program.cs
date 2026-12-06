@@ -79,6 +79,7 @@ builder.Services.AddScoped<ISaleReturnService, SaleReturnService>();
 builder.Services.AddScoped<IExpenseCategoryService, ExpenseCategoryService>();
 builder.Services.AddScoped<IExpenseService, ExpenseService>();
 builder.Services.AddScoped<IDailyCashClosingService, DailyCashClosingService>();
+builder.Services.AddScoped<IRegisterSessionService, RegisterSessionService>();
 builder.Services.AddScoped<IReportService, ReportService>();
 builder.Services.AddScoped<IBatchService, BatchService>();
 builder.Services.AddSingleton<IBackupService, BackupService>();   // singleton: job progress lives in memory

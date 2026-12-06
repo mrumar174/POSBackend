@@ -1,5 +1,6 @@
 using POS.Entities.Common;
 using POS.Entities.Customers;
+using POS.Entities.Finance;
 using POS.Entities.Settings;
 
 namespace POS.Entities.Sales
@@ -29,9 +30,16 @@ namespace POS.Entities.Sales
         public int? PaymentMethodId { get; set; }
         public PaymentMethod? PaymentMethod { get; set; }
 
+        public int? RegisterSessionId { get; set; }
+        public RegisterSession? RegisterSession { get; set; }
+
+        public SaleStatus Status { get; set; } = SaleStatus.Completed;
+        public string? HoldReference { get; set; }
+
         public string? Remarks { get; set; }
 
         public ICollection<SaleDetail> SaleDetails { get; set; } = new List<SaleDetail>();
+        public ICollection<SalePayment> SalePayments { get; set; } = new List<SalePayment>();
         public ICollection<SaleReturn> SaleReturns { get; set; } = new List<SaleReturn>();
         public ICollection<CustomerCredit> CustomerCredits { get; set; } = new List<CustomerCredit>();
     }

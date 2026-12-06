@@ -32,9 +32,10 @@ namespace POS.Entities.Services.Sales
             _batchService = batchService;
         }
 
-        private IQueryable<SaleDto> ProjectToDto() =>
-            _db.Sales
+        private IQueryable<SaleDto> ProjectToDto(IQueryable<Sale> query) =>
+            query
                 .Include(s => s.PaymentMethod)
+                .Include(s => s.SalePayments).ThenInclude(p => p.PaymentMethod)
                 .Include(s => s.SaleDetails).ThenInclude(d => d.Product)
                 .Select(s => new SaleDto
                 {
@@ -54,6 +55,10 @@ namespace POS.Entities.Services.Sales
                     ChangeAmount = s.ChangeAmount,
                     PaymentMethodId = s.PaymentMethodId,
                     PaymentMethodName = s.PaymentMethod != null ? s.PaymentMethod.Name : null,
+                    Status = s.Status == Common.SaleStatus.Held
+                        ? POS.DTOs.Sales.SaleStatus.Held
+                        : POS.DTOs.Sales.SaleStatus.Completed,
+                    HoldReference = s.HoldReference,
                     Remarks = s.Remarks,
                     Items = s.SaleDetails.Select(d => new SaleDetailDto
                     {
@@ -70,44 +75,47 @@ namespace POS.Entities.Services.Sales
                         BatchId = d.BatchId,
                         BatchNo = d.Batch != null ? d.Batch.BatchNo : null,
                         ExpiryDate = d.Batch != null ? d.Batch.ExpiryDate : null,
+                    }).ToList(),
+                    Payments = s.SalePayments.Select(p => new SalePaymentDto
+                    {
+                        Id = p.Id,
+                        PaymentMethodId = p.PaymentMethodId,
+                        PaymentMethodName = p.PaymentMethod.Name,
+                        Amount = p.Amount,
+                        ReferenceNo = p.ReferenceNo
                     }).ToList()
                 });
 
         public async Task<List<SaleDto>> GetAllAsync()
-            => await ProjectToDto().OrderByDescending(s => s.SaleDate).ThenByDescending(s => s.Id).ToListAsync();
+            => await ProjectToDto(_db.Sales.Where(s => s.Status == Common.SaleStatus.Completed))
+                .OrderByDescending(s => s.SaleDate)
+                .ThenByDescending(s => s.Id)
+                .ToListAsync();
+
+        public async Task<List<SaleDto>> GetHeldAsync()
+            => await ProjectToDto(_db.Sales.Where(s => s.Status == Common.SaleStatus.Held))
+                .OrderByDescending(s => s.SaleDate)
+                .ThenByDescending(s => s.Id)
+                .ToListAsync();
 
         public async Task<SaleDto?> GetByIdAsync(int id)
-            => await ProjectToDto().FirstOrDefaultAsync(s => s.Id == id);
+            => await ProjectToDto(_db.Sales.Where(s => s.Id == id)).FirstOrDefaultAsync();
 
         public async Task<SaleDto> CreateAsync(CreateSaleDto dto)
         {
             ValidateItems(dto.Items);
 
             var shopId = _currentUser.ShopId ?? throw new InvalidOperationException("No shop selected.");
-            var invoiceNo = await GenerateNextInvoiceNoAsync(shopId);
+            var invoiceNo = dto.IsHeld
+                ? await GenerateNextHoldNoAsync(shopId)
+                : await GenerateNextInvoiceNoAsync(shopId);
 
-            var productDemands = dto.Items
-                .GroupBy(i => i.ProductId)
-                .Select(g => new { ProductId = g.Key, TotalQuantity = g.Sum(x => x.Quantity) })
-                .ToList();
+            var (subTotal, grandTotal) = CalculateTotals(dto.Items, dto.DiscountType, dto.DiscountValue, dto.Tax, out var headerDiscount);
+            var (payments, paidAmount, primaryPmId) = await ResolvePaymentsAsync(dto);
 
             using var transaction = await _db.Database.BeginTransactionAsync();
             try
             {
-                foreach (var demand in productDemands)
-                {
-                    var currentStock = await _stockService.GetProductStockAsync(demand.ProductId);
-                    if (demand.TotalQuantity > currentStock)
-                    {
-                        var productName = await _db.Products.Where(p => p.Id == demand.ProductId).Select(p => p.Name).FirstOrDefaultAsync();
-                        throw new InvalidOperationException($"Insufficient stock for '{productName}'. Available: {currentStock:0.###}, Requested: {demand.TotalQuantity:0.###}");
-                    }
-                }
-
-                var slotsByProduct = await AllocateBatchesAsync(productDemands.Select(d => (d.ProductId, d.TotalQuantity)));
-
-                var (subTotal, grandTotal) = CalculateTotals(dto.Items, dto.DiscountType, dto.DiscountValue, dto.Tax, out var headerDiscount);
-
                 var sale = new Sale
                 {
                     InvoiceNo = invoiceNo,
@@ -120,12 +128,45 @@ namespace POS.Entities.Services.Sales
                     Discount = headerDiscount,
                     Tax = dto.Tax,
                     GrandTotal = grandTotal,
-                    PaidAmount = dto.PaidAmount,
-                    DueAmount = Math.Max(0, grandTotal - dto.PaidAmount),
-                    ChangeAmount = dto.PaidAmount > grandTotal ? dto.PaidAmount - grandTotal : 0,
-                    PaymentMethodId = dto.PaymentMethodId,
+                    PaidAmount = dto.IsHeld ? 0 : paidAmount,
+                    DueAmount = dto.IsHeld ? 0 : Math.Max(0, grandTotal - paidAmount),
+                    ChangeAmount = dto.IsHeld ? 0 : (paidAmount > grandTotal ? paidAmount - grandTotal : 0),
+                    PaymentMethodId = dto.IsHeld ? null : primaryPmId,
+                    RegisterSessionId = dto.IsHeld ? null : await GetOpenRegisterSessionIdAsync(shopId),
+                    Status = dto.IsHeld ? Common.SaleStatus.Held : Common.SaleStatus.Completed,
+                    HoldReference = dto.IsHeld ? dto.HoldReference : null,
                     Remarks = dto.Remarks
                 };
+
+                if (dto.IsHeld)
+                {
+                    // Held/parked carts do not reserve/deduct stock or create credit/payment rows.
+                    foreach (var item in dto.Items)
+                        sale.SaleDetails.Add(BuildHeldDetail(item));
+
+                    _db.Sales.Add(sale);
+                    await _db.SaveChangesAsync();
+                    await transaction.CommitAsync();
+
+                    return await GetByIdAsync(sale.Id) ?? throw new InvalidOperationException("Held sale created but failed to reload.");
+                }
+
+                var productDemands = dto.Items
+                    .GroupBy(i => i.ProductId)
+                    .Select(g => new { ProductId = g.Key, TotalQuantity = g.Sum(x => x.Quantity) })
+                    .ToList();
+
+                foreach (var demand in productDemands)
+                {
+                    var currentStock = await _stockService.GetProductStockAsync(demand.ProductId);
+                    if (demand.TotalQuantity > currentStock)
+                    {
+                        var productName = await _db.Products.Where(p => p.Id == demand.ProductId).Select(p => p.Name).FirstOrDefaultAsync();
+                        throw new InvalidOperationException($"Insufficient stock for '{productName}'. Available: {currentStock:0.###}, Requested: {demand.TotalQuantity:0.###}");
+                    }
+                }
+
+                var slotsByProduct = await AllocateBatchesAsync(productDemands.Select(d => (d.ProductId, d.TotalQuantity)));
 
                 foreach (var item in dto.Items)
                 {
@@ -133,6 +174,9 @@ namespace POS.Entities.Services.Sales
                     foreach (var detail in BuildDetails(item, allocations))
                         sale.SaleDetails.Add(detail);
                 }
+
+                foreach (var p in payments)
+                    sale.SalePayments.Add(p);
 
                 _db.Sales.Add(sale);
                 await _db.SaveChangesAsync();
@@ -173,6 +217,7 @@ namespace POS.Entities.Services.Sales
         {
             var sale = await _db.Sales
                 .Include(s => s.SaleDetails)
+                .Include(s => s.SalePayments)
                 .FirstOrDefaultAsync(s => s.Id == id)
                 ?? throw new KeyNotFoundException($"Sale {id} not found.");
 
@@ -182,20 +227,75 @@ namespace POS.Entities.Services.Sales
 
             ValidateItems(dto.Items);
 
-            var productDemands = dto.Items
-                .GroupBy(i => i.ProductId)
-                .Select(g => new { ProductId = g.Key, TotalQuantity = g.Sum(x => x.Quantity) })
-                .ToList();
+            var wasHeld = sale.Status == Common.SaleStatus.Held;
+            var willBeHeld = dto.IsHeld;
+
+            if (!wasHeld && willBeHeld)
+                throw new InvalidOperationException("A completed sale cannot be converted back into a held sale.");
+
+            var (subTotal, grandTotal) = CalculateTotals(dto.Items, dto.DiscountType, dto.DiscountValue, dto.Tax, out var headerDiscount);
+            var (payments, paidAmount, primaryPmId) = await ResolvePaymentsAsync(dto);
 
             using var transaction = await _db.Database.BeginTransactionAsync();
             try
             {
-                var oldStockRows = await _db.StockTransactions
-                    .Where(s => s.ReferenceType == "Sale" && s.ReferenceId == sale.Id)
-                    .ToListAsync();
-                _db.StockTransactions.RemoveRange(oldStockRows);
+                if (!wasHeld)
+                {
+                    var oldStockRows = await _db.StockTransactions
+                        .Where(s => s.ReferenceType == "Sale" && s.ReferenceId == sale.Id)
+                        .ToListAsync();
+                    _db.StockTransactions.RemoveRange(oldStockRows);
+                    await _db.SaveChangesAsync();
+                }
 
-                await _db.SaveChangesAsync();
+                _db.SaleDetails.RemoveRange(sale.SaleDetails);
+                sale.SaleDetails.Clear();
+
+                _db.SalePayments.RemoveRange(sale.SalePayments);
+                sale.SalePayments.Clear();
+
+                sale.CustomerId = dto.CustomerId;
+                sale.CustomerName = dto.CustomerName;
+                sale.SaleDate = dto.SaleDate;
+                sale.SubTotal = subTotal;
+                sale.DiscountType = dto.DiscountType;
+                sale.DiscountValue = dto.DiscountValue;
+                sale.Discount = headerDiscount;
+                sale.Tax = dto.Tax;
+                sale.Remarks = dto.Remarks;
+
+                if (willBeHeld)
+                {
+                    sale.Status = Common.SaleStatus.Held;
+                    sale.HoldReference = dto.HoldReference;
+                    sale.GrandTotal = grandTotal;
+                    sale.PaidAmount = 0;
+                    sale.DueAmount = 0;
+                    sale.ChangeAmount = 0;
+                    sale.PaymentMethodId = null;
+
+                    foreach (var item in dto.Items)
+                        sale.SaleDetails.Add(BuildHeldDetail(item));
+
+                    await _db.SaveChangesAsync();
+                    await transaction.CommitAsync();
+
+                    return await GetByIdAsync(sale.Id) ?? throw new InvalidOperationException("Held sale updated but failed to reload.");
+                }
+
+                // Completing a held sale -> assign a real invoice number
+                if (wasHeld)
+                {
+                    sale.InvoiceNo = await GenerateNextInvoiceNoAsync(sale.ShopId);
+                    sale.Status = Common.SaleStatus.Completed;
+                    sale.HoldReference = null;
+                    sale.RegisterSessionId ??= await GetOpenRegisterSessionIdAsync(sale.ShopId);
+                }
+
+                var productDemands = dto.Items
+                    .GroupBy(i => i.ProductId)
+                    .Select(g => new { ProductId = g.Key, TotalQuantity = g.Sum(x => x.Quantity) })
+                    .ToList();
 
                 foreach (var demand in productDemands)
                 {
@@ -212,25 +312,11 @@ namespace POS.Entities.Services.Sales
                 var slotsByProduct = await AllocateBatchesAsync(
                     productDemands.Select(d => (d.ProductId, d.TotalQuantity)));
 
-                _db.SaleDetails.RemoveRange(sale.SaleDetails);
-                sale.SaleDetails.Clear();
-
-                var (subTotal, grandTotal) = CalculateTotals(dto.Items, dto.DiscountType, dto.DiscountValue, dto.Tax, out var headerDiscount);
-
-                sale.CustomerId = dto.CustomerId;
-                sale.CustomerName = dto.CustomerName;
-                sale.SaleDate = dto.SaleDate;
-                sale.SubTotal = subTotal;
-                sale.DiscountType = dto.DiscountType;
-                sale.DiscountValue = dto.DiscountValue;
-                sale.Discount = headerDiscount;
-                sale.Tax = dto.Tax;
                 sale.GrandTotal = grandTotal;
-                sale.PaidAmount = dto.PaidAmount;
-                sale.DueAmount = Math.Max(0, grandTotal - dto.PaidAmount);
-                sale.ChangeAmount = dto.PaidAmount > grandTotal ? dto.PaidAmount - grandTotal : 0;
-                sale.PaymentMethodId = dto.PaymentMethodId;
-                sale.Remarks = dto.Remarks;
+                sale.PaidAmount = paidAmount;
+                sale.DueAmount = Math.Max(0, grandTotal - paidAmount);
+                sale.ChangeAmount = paidAmount > grandTotal ? paidAmount - grandTotal : 0;
+                sale.PaymentMethodId = primaryPmId;
 
                 foreach (var item in dto.Items)
                 {
@@ -238,6 +324,9 @@ namespace POS.Entities.Services.Sales
                     foreach (var detail in BuildDetails(item, allocations))
                         sale.SaleDetails.Add(detail);
                 }
+
+                foreach (var p in payments)
+                    sale.SalePayments.Add(p);
 
                 // Sync customer credit record
                 var existingCredit = await _db.CustomerCredits
@@ -294,6 +383,7 @@ namespace POS.Entities.Services.Sales
         {
             var sale = await _db.Sales
                 .Include(s => s.SaleDetails)
+                .Include(s => s.SalePayments)
                 .FirstOrDefaultAsync(s => s.Id == id)
                 ?? throw new KeyNotFoundException($"Sale {id} not found.");
 
@@ -304,17 +394,21 @@ namespace POS.Entities.Services.Sales
             using var transaction = await _db.Database.BeginTransactionAsync();
             try
             {
-                var stockRows = await _db.StockTransactions
-                    .Where(s => s.ReferenceType == "Sale" && s.ReferenceId == id)
-                    .ToListAsync();
+                if (sale.Status == Common.SaleStatus.Completed)
+                {
+                    var stockRows = await _db.StockTransactions
+                        .Where(s => s.ReferenceType == "Sale" && s.ReferenceId == id)
+                        .ToListAsync();
 
-                // Remove associated customer credit rows
-                var creditRows = await _db.CustomerCredits
-                    .Where(c => c.SaleId == id)
-                    .ToListAsync();
-                _db.CustomerCredits.RemoveRange(creditRows);
+                    // Remove associated customer credit rows
+                    var creditRows = await _db.CustomerCredits
+                        .Where(c => c.SaleId == id)
+                        .ToListAsync();
+                    _db.CustomerCredits.RemoveRange(creditRows);
+                    _db.StockTransactions.RemoveRange(stockRows);
+                }
 
-                _db.StockTransactions.RemoveRange(stockRows);
+                _db.SalePayments.RemoveRange(sale.SalePayments);
                 _db.SaleDetails.RemoveRange(sale.SaleDetails);
                 _db.Sales.Remove(sale);
 
@@ -326,6 +420,148 @@ namespace POS.Entities.Services.Sales
                 await transaction.RollbackAsync();
                 throw;
             }
+        }
+
+        private static bool IsCreditMethodName(string? name)
+        {
+            if (string.IsNullOrWhiteSpace(name)) return false;
+            var n = name.Trim().ToLowerInvariant();
+            return n == "credit" || n == "cradit";
+        }
+
+        private async Task<(List<SalePayment> payments, decimal paidAmount, int? primaryPaymentMethodId)> ResolvePaymentsAsync(CreateSaleDto dto)
+        {
+            if (dto.IsHeld)
+                return (new List<SalePayment>(), 0m, null);
+
+            var pmIds = new HashSet<int>();
+            if (dto.PaymentMethodId.HasValue && dto.PaymentMethodId.Value > 0)
+                pmIds.Add(dto.PaymentMethodId.Value);
+            if (dto.Payments != null)
+            {
+                foreach (var p in dto.Payments.Where(x => x.PaymentMethodId > 0))
+                    pmIds.Add(p.PaymentMethodId);
+            }
+
+            var pmNames = pmIds.Count > 0
+                ? await _db.PaymentMethods
+                    .Where(m => pmIds.Contains(m.Id))
+                    .ToDictionaryAsync(m => m.Id, m => m.Name)
+                : new Dictionary<int, string>();
+
+            bool IsCreditId(int id) => pmNames.TryGetValue(id, out var name) && IsCreditMethodName(name);
+
+            var payments = new List<SalePayment>();
+            if (dto.Payments != null && dto.Payments.Any(p => p.Amount > 0))
+            {
+                var usedCredit = false;
+                foreach (var p in dto.Payments.Where(p => p.Amount > 0))
+                {
+                    if (p.PaymentMethodId <= 0)
+                        throw new InvalidOperationException("Each split payment must have a valid payment method.");
+
+                    if (IsCreditId(p.PaymentMethodId))
+                    {
+                        usedCredit = true;
+                        continue; // Credit portion stays as DueAmount -> recorded in CustomerCredits
+                    }
+
+                    payments.Add(new SalePayment
+                    {
+                        PaymentMethodId = p.PaymentMethodId,
+                        Amount = p.Amount,
+                        ReferenceNo = string.IsNullOrWhiteSpace(p.ReferenceNo) ? null : p.ReferenceNo.Trim()
+                    });
+                }
+
+                if (usedCredit && !dto.CustomerId.HasValue)
+                    throw new InvalidOperationException("Please select a customer when using the Credit payment method.");
+
+                var totalPaid = payments.Sum(p => p.Amount);
+                var primaryId = payments.Count > 0
+                    ? payments[0].PaymentMethodId
+                    : (dto.PaymentMethodId ?? dto.Payments.First(p => p.Amount > 0).PaymentMethodId);
+
+                return (payments, totalPaid, primaryId);
+            }
+
+            if (dto.PaymentMethodId.HasValue && IsCreditId(dto.PaymentMethodId.Value))
+            {
+                if (!dto.CustomerId.HasValue)
+                    throw new InvalidOperationException("Please select a customer when using the Credit payment method.");
+
+                // Entire bill is on credit -> PaidAmount = 0 so DueAmount = GrandTotal -> CustomerCredit is created
+                return (payments, 0m, dto.PaymentMethodId.Value);
+            }
+
+            if (dto.PaidAmount > 0)
+            {
+                if (!dto.PaymentMethodId.HasValue || dto.PaymentMethodId.Value <= 0)
+                    throw new InvalidOperationException("Please select a payment method.");
+
+                payments.Add(new SalePayment
+                {
+                    PaymentMethodId = dto.PaymentMethodId.Value,
+                    Amount = dto.PaidAmount
+                });
+                return (payments, dto.PaidAmount, dto.PaymentMethodId.Value);
+            }
+
+            return (payments, 0m, dto.PaymentMethodId);
+        }
+
+        private static SaleDetail BuildHeldDetail(CreateSaleDetailDto item)
+        {
+            var baseAmount = item.Quantity * item.SalePrice;
+            var discount = ComputeDiscountAmount(item.DiscountType, item.DiscountValue, baseAmount, item.Quantity);
+            return new SaleDetail
+            {
+                ProductId = item.ProductId,
+                BatchId = null,
+                Quantity = item.Quantity,
+                SalePrice = item.SalePrice,
+                DiscountType = item.DiscountType,
+                DiscountValue = item.DiscountValue,
+                Discount = discount,
+                Tax = item.Tax,
+                Total = Math.Max(0, baseAmount - discount + item.Tax)
+            };
+        }
+
+        private async Task<int?> GetOpenRegisterSessionIdAsync(int shopId)
+        {
+            var userId = _currentUser.UserId;
+            var q = _db.RegisterSessions
+                .Where(s => s.ShopId == shopId && s.Status == Common.RegisterSessionStatus.Open);
+
+            if (userId.HasValue)
+            {
+                var own = await q.Where(s => s.UserId == userId.Value)
+                    .OrderByDescending(s => s.OpenedAt)
+                    .Select(s => (int?)s.Id)
+                    .FirstOrDefaultAsync();
+                if (own.HasValue) return own;
+            }
+
+            return await q.OrderByDescending(s => s.OpenedAt)
+                .Select(s => (int?)s.Id)
+                .FirstOrDefaultAsync();
+        }
+
+        private async Task<string> GenerateNextHoldNoAsync(int shopId)
+        {
+            var latest = await _db.Sales
+                .IgnoreQueryFilters()
+                .Where(s => s.ShopId == shopId && s.InvoiceNo.StartsWith("HLD-"))
+                .OrderByDescending(s => s.Id)
+                .Select(s => s.InvoiceNo)
+                .FirstOrDefaultAsync();
+
+            var nextNum = 1;
+            if (latest != null && latest.Length > 4 && int.TryParse(latest.Substring(4), out var num))
+                nextNum = num + 1;
+
+            return $"HLD-{nextNum:D5}";
         }
 
         private async Task<string> GenerateNextCreditNoAsync(int shopId)

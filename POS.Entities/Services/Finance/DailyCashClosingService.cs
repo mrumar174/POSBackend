@@ -209,7 +209,7 @@ namespace POS.Entities.Services.Finance
 
             // Per your spec: GrandTotal. (Cash actually collected would be PaidAmount - ChangeAmount.)
             var sales = await _db.Sales.AsNoTracking()
-                .Where(s => s.ShopId == shopId && s.SaleDate >= day && s.SaleDate < next)
+                .Where(s => s.ShopId == shopId && s.Status == SaleStatus.Completed && s.SaleDate >= day && s.SaleDate < next)
                 .SumAsync(s => (decimal?)s.GrandTotal) ?? 0m;
 
             var expenses = await _db.Expenses.AsNoTracking()

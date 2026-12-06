@@ -10,6 +10,7 @@ namespace POS.Entities.IServices.Sales
     public interface ISaleService
     {
         Task<List<SaleDto>> GetAllAsync();
+        Task<List<SaleDto>> GetHeldAsync();
         Task<SaleDto?> GetByIdAsync(int id);
         Task<SaleDto> CreateAsync(CreateSaleDto dto);
         Task<SaleDto> UpdateAsync(int id, CreateSaleDto dto);
