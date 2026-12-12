@@ -25,23 +25,19 @@ namespace POS.Entities.Services.Customers
 
         public async Task<List<CustomerDto>> GetAllAsync()
         {
-            var customers = await _db.Customers
-                .Include(c => c.Credits)
-                .Include(c => c.Sales)
-                .OrderBy(c => c.Name)
-                .ToListAsync();
+            var customers = await _db.Customers.AsNoTracking().OrderBy(c => c.Name).ToListAsync();
+            var totals = await CustomerAccount.GetTotalsAsync(_db);
 
-            return customers.Select(c => MapToDto(c)).ToList();
+            return customers.Select(c => MapToDto(c, totals.GetValueOrDefault(c.Id))).ToList();
         }
 
         public async Task<CustomerDto?> GetByIdAsync(int id)
         {
-            var customer = await _db.Customers
-                .Include(c => c.Credits)
-                .Include(c => c.Sales)
-                .FirstOrDefaultAsync(c => c.Id == id);
+            var customer = await _db.Customers.AsNoTracking().FirstOrDefaultAsync(c => c.Id == id);
+            if (customer is null) return null;
 
-            return customer is null ? null : MapToDto(customer);
+            var totals = await CustomerAccount.GetTotalsAsync(_db, id);
+            return MapToDto(customer, totals.GetValueOrDefault(id));
         }
 
         public async Task<CustomerDto> CreateAsync(CreateCustomerDto dto)
@@ -64,15 +60,12 @@ namespace POS.Entities.Services.Customers
             _db.Customers.Add(customer);
             await _db.SaveChangesAsync();
 
-            return MapToDto(customer);
+            return MapToDto(customer, null);
         }
 
         public async Task<CustomerDto> UpdateAsync(UpdateCustomerDto dto)
         {
-            var customer = await _db.Customers
-                .Include(c => c.Credits)
-                .Include(c => c.Sales)
-                .FirstOrDefaultAsync(c => c.Id == dto.Id)
+            var customer = await _db.Customers.FirstOrDefaultAsync(c => c.Id == dto.Id)
                 ?? throw new KeyNotFoundException($"Customer {dto.Id} not found.");
 
             var nameTaken = await _db.Customers.AnyAsync(c => c.Id != dto.Id && c.Name.ToLower() == dto.Name.ToLower());
@@ -89,7 +82,7 @@ namespace POS.Entities.Services.Customers
 
             await _db.SaveChangesAsync();
 
-            return MapToDto(customer);
+            return (await GetByIdAsync(customer.Id))!;
         }
 
         public async Task DeleteAsync(int id)
@@ -139,8 +132,16 @@ namespace POS.Entities.Services.Customers
                 .Where(s => s.CustomerId == customerId && s.Status == Common.SaleStatus.Completed)
                 .ToListAsync();
 
+            // What went on the account when the sale was made. Sale.DueAmount goes down with every
+            // later payment, and those payments are listed below.
+            var creditBySale = customer.Credits
+                .Where(c => c.Type == CustomerCreditType.Credit && c.SaleId.HasValue)
+                .GroupBy(c => c.SaleId!.Value)
+                .ToDictionary(g => g.Key, g => g.Sum(c => c.Amount));
+
             foreach (var sale in sales)
             {
+                var onCredit = creditBySale.GetValueOrDefault(sale.Id);
                 items.Add(new CustomerHistoryItemDto
                 {
                     Id = sale.Id,
@@ -149,11 +150,11 @@ namespace POS.Entities.Services.Customers
                     ReferenceNo = sale.InvoiceNo,
                     SaleId = sale.Id,
                     TotalAmount = sale.GrandTotal,
-                    Debit = sale.DueAmount,   // The credit balance added from this sale
+                    Debit = onCredit,
                     Credit = 0,
                     PaymentMethod = sale.PaymentMethod?.Name,
-                    Remarks = sale.DueAmount > 0 
-                        ? $"Sale invoice total: {sale.GrandTotal:N2}, Paid: {sale.PaidAmount:N2}, Due on credit: {sale.DueAmount:N2}"
+                    Remarks = onCredit > 0
+                        ? $"Sale invoice total: {sale.GrandTotal:N2}, on credit: {onCredit:N2}, still due: {sale.DueAmount:N2}"
                         : $"Fully paid sale invoice"
                 });
             }
@@ -183,6 +184,21 @@ namespace POS.Entities.Services.Customers
                         Remarks = credit.Sale != null 
                             ? $"Payment for invoice {credit.Sale.InvoiceNo}. {credit.Remarks}" 
                             : credit.Remarks
+                    });
+                }
+                else if (credit.Type == CustomerCreditType.Return)
+                {
+                    items.Add(new CustomerHistoryItemDto
+                    {
+                        Id = credit.Id,
+                        Date = credit.TransactionDate,
+                        Type = "Return",
+                        ReferenceNo = credit.CreditNo,
+                        SaleId = credit.SaleId,
+                        TotalAmount = credit.Amount,
+                        Debit = 0,
+                        Credit = credit.Amount,
+                        Remarks = credit.Remarks
                     });
                 }
                 else if (credit.Type == CustomerCreditType.Credit && credit.SaleId == null)
@@ -217,20 +233,14 @@ namespace POS.Entities.Services.Customers
 
             return new CustomerHistoryDto
             {
-                Customer = MapToDto(customer),
+                Customer = (await GetByIdAsync(customerId))!,
                 Items = items
             };
         }
 
-        private static CustomerDto MapToDto(Customer c)
+        private static CustomerDto MapToDto(Customer c, CustomerTotals? totals)
         {
-            var totalSales = c.Sales?.Sum(s => s.GrandTotal) ?? 0;
-            var totalCredit = (c.Credits?.Where(cr => cr.Type == CustomerCreditType.Credit).Sum(cr => cr.Amount) ?? 0);
-            var totalPaid = (c.Credits?.Where(cr => cr.Type == CustomerCreditType.Payment).Sum(cr => cr.Amount) ?? 0);
-            
-            // Current balance is opening balance + credit taken - payments made
-            var currentBalance = c.OpeningBalance + totalCredit - totalPaid;
-
+            totals ??= new CustomerTotals();
             return new CustomerDto
             {
                 Id = c.Id,
@@ -241,10 +251,10 @@ namespace POS.Entities.Services.Customers
                 Address = c.Address,
                 CreditLimit = c.CreditLimit,
                 OpeningBalance = c.OpeningBalance,
-                TotalSales = totalSales,
-                TotalCredit = totalCredit,
-                TotalPaid = totalPaid,
-                CurrentBalance = currentBalance
+                TotalSales = totals.TotalSales,
+                TotalCredit = totals.TotalCredit,
+                TotalPaid = totals.TotalPaid,
+                CurrentBalance = totals.Balance(c.OpeningBalance)
             };
         }
     }

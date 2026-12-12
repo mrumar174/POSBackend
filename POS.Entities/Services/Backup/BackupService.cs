@@ -46,6 +46,8 @@ namespace POS.Entities.Services.Backup
             _config.GetConnectionString("DefaultConnection")
             ?? throw new InvalidOperationException("Connection string 'DefaultConnection' was not found.");
 
+        private string? CopyFolder => _config["Backup:CopyFolder"] is { } folder && !string.IsNullOrWhiteSpace(folder) ? folder : null;
+
         private string DatabaseName => new SqlConnectionStringBuilder(ConnectionString).InitialCatalog;
 
         /// <summary>
@@ -108,6 +110,7 @@ namespace POS.Entities.Services.Backup
         {
             var s = ReadSettingsFile();
             s.BackupFolder = GetFolder();
+            s.CopyFolder = CopyFolder;
             s.LastAutoBackupOn = GetBackups()
                 .Where(b => b.Type == "Auto")
                 .Select(b => (DateTime?)b.CreatedOn)
@@ -300,10 +303,11 @@ namespace POS.Entities.Services.Backup
                     await verify.ExecuteNonQueryAsync();
                 }
 
+                var copyProblem = await TryCopyAsync(job, fullPath);
                 if (type == "auto") ApplyRetention();
 
                 job.PercentComplete = 100;
-                job.Message = "Backup completed successfully.";
+                job.Message = copyProblem ?? "Backup completed successfully.";
                 job.CompletedOn = DateTime.Now;
                 job.Status = BackupJobStatus.Completed;
             }
@@ -324,6 +328,24 @@ namespace POS.Entities.Services.Backup
                 {
                     if (_currentJobId == job.JobId) _currentJobId = null;
                 }
+            }
+        }
+
+        /// <summary>Returns what to tell the user when the copy failed. The backup itself is good then.</summary>
+        private async Task<string?> TryCopyAsync(BackupJobDto job, string backupPath)
+        {
+            if (CopyFolder is null) return null;
+
+            job.Message = "Copying the backup to the second folder...";
+            try
+            {
+                await BackupCopy.CopyAsync(backupPath, CopyFolder);
+                return null;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "The backup is fine but could not be copied to {Folder}.", CopyFolder);
+                return $"Backup completed, but it could not be copied to {CopyFolder}: {ex.Message}";
             }
         }
 
@@ -367,15 +389,10 @@ namespace POS.Entities.Services.Backup
             try
             {
                 var days = ReadSettingsFile().RetentionDays;
-                var cutoff = DateTime.Now.AddDays(-days);
-
-                foreach (var file in new DirectoryInfo(GetFolder())
-                             .GetFiles($"{DatabaseName}_auto_*.bak")
-                             .Where(f => f.LastWriteTime < cutoff))
-                {
-                    try { file.Delete(); }
-                    catch (Exception ex) { _logger.LogWarning(ex, "Could not delete old backup {File}", file.Name); }
-                }
+                foreach (var folder in new[] { GetFolder(), CopyFolder })
+                    if (folder != null && Directory.Exists(folder))
+                        BackupCopy.DeleteOld(folder, DatabaseName, days,
+                            (file, ex) => _logger.LogWarning(ex, "Could not delete old backup {File}", file));
             }
             catch (Exception ex)
             {

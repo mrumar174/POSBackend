@@ -33,6 +33,26 @@ namespace POS.Web.Controllers
             return ret is null ? NotFound() : Ok(ret);
         }
 
+        [RequirePermission("SaleReturns.Create", "SaleReturns.Edit")]
+        [HttpGet("returnable/{saleId:int}")]
+        [ProducesResponseType(typeof(List<ReturnableLineDto>), StatusCodes.Status200OK)]
+        [ProducesResponseType(StatusCodes.Status400BadRequest)]
+        public async Task<ActionResult<List<ReturnableLineDto>>> GetReturnableLines(int saleId, [FromQuery] int? exceptReturnId)
+        {
+            try { return Ok(await _saleReturnService.GetReturnableLinesAsync(saleId, exceptReturnId)); }
+            catch (InvalidOperationException ex) { return BadRequest(new { message = ex.Message }); }
+        }
+
+        [RequirePermission("SaleReturns.Create", "SaleReturns.Edit")]
+        [HttpPost("preview")]
+        [ProducesResponseType(typeof(SaleReturnPreviewDto), StatusCodes.Status200OK)]
+        [ProducesResponseType(StatusCodes.Status400BadRequest)]
+        public async Task<ActionResult<SaleReturnPreviewDto>> Preview(CreateSaleReturnDto dto, [FromQuery] int? exceptReturnId)
+        {
+            try { return Ok(await _saleReturnService.PreviewAsync(dto, exceptReturnId)); }
+            catch (InvalidOperationException ex) { return BadRequest(new { message = ex.Message }); }
+        }
+
         [RequirePermission("SaleReturns.Create")]
         [HttpPost]
         [ProducesResponseType(typeof(SaleReturnDto), StatusCodes.Status201Created)]

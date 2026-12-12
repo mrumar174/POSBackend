@@ -4,9 +4,13 @@ namespace POS.Web.Authorization
 {
     public class RequirePermissionAttribute : AuthorizeAttribute
     {
-        public RequirePermissionAttribute(string permission) : base()
+        /// <summary>The caller needs at least ONE of the listed permissions.</summary>
+        public RequirePermissionAttribute(params string[] anyOf) : base()
         {
-            Policy = $"Permission:{permission}";
+            AnyOf = anyOf;
+            Policy = $"Permission:{string.Join('|', anyOf)}";
         }
+
+        public string[] AnyOf { get; }
     }
 }

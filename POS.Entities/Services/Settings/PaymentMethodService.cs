@@ -16,16 +16,18 @@ namespace POS.Entities.Services
             _db = db;
         }
 
+        private static PaymentMethodDto ToDto(PaymentMethod m) => new() { Id = m.Id, Name = m.Name, IsCash = m.IsCash };
+
         public async Task<List<PaymentMethodDto>> GetAllAsync()
         {
             var methods = await _db.PaymentMethods.OrderBy(m => m.Name).ToListAsync();
-            return methods.Select(m => new PaymentMethodDto { Id = m.Id, Name = m.Name }).ToList();
+            return methods.Select(m => ToDto(m)).ToList();
         }
 
         public async Task<PaymentMethodDto?> GetByIdAsync(int id)
         {
             var m = await _db.PaymentMethods.FirstOrDefaultAsync(x => x.Id == id);
-            return m is null ? null : new PaymentMethodDto { Id = m.Id, Name = m.Name };
+            return m is null ? null : ToDto(m);
         }
 
         public async Task<PaymentMethodDto> CreateAsync(CreatePaymentMethodDto dto)
@@ -34,11 +36,15 @@ namespace POS.Entities.Services
             if (nameTaken)
                 throw new InvalidOperationException($"Payment method '{dto.Name}' already exists.");
 
-            var method = new PaymentMethod { Name = dto.Name };
+            var method = new PaymentMethod
+            {
+                Name = dto.Name,
+                IsCash = dto.IsCash ?? string.Equals(dto.Name.Trim(), "cash", StringComparison.OrdinalIgnoreCase)
+            };
             _db.PaymentMethods.Add(method);
             await _db.SaveChangesAsync();
 
-            return new PaymentMethodDto { Id = method.Id, Name = method.Name };
+            return ToDto(method);
         }
 
         public async Task<PaymentMethodDto> UpdateAsync(UpdatePaymentMethodDto dto)
@@ -51,9 +57,10 @@ namespace POS.Entities.Services
                 throw new InvalidOperationException($"Payment method '{dto.Name}' already exists.");
 
             method.Name = dto.Name;
+            method.IsCash = dto.IsCash ?? method.IsCash;
             await _db.SaveChangesAsync();
 
-            return new PaymentMethodDto { Id = method.Id, Name = method.Name };
+            return ToDto(method);
         }
 
         public async Task DeleteAsync(int id)
@@ -61,7 +68,13 @@ namespace POS.Entities.Services
             var method = await _db.PaymentMethods.FirstOrDefaultAsync(m => m.Id == id)
                 ?? throw new KeyNotFoundException($"Payment method {id} not found.");
 
-            var inUse = await _db.Purchases.AnyAsync(p => p.PaymentMethodId == id);
+            var inUse = await _db.Purchases.IgnoreQueryFilters().AnyAsync(p => p.PaymentMethodId == id)
+                || await _db.Sales.IgnoreQueryFilters().AnyAsync(s => s.PaymentMethodId == id)
+                || await _db.SalePayments.IgnoreQueryFilters().AnyAsync(p => p.PaymentMethodId == id)
+                || await _db.SaleReturns.IgnoreQueryFilters().AnyAsync(r => r.RefundMethodId == id)
+                || await _db.CustomerCredits.IgnoreQueryFilters().AnyAsync(c => c.PaymentMethodId == id)
+                || await _db.Expenses.IgnoreQueryFilters().AnyAsync(e => e.PaymentMethodId == id)
+                || await _db.SupplierPayments.IgnoreQueryFilters().AnyAsync(p => p.PaymentMethodId == id);
             if (inUse)
                 throw new InvalidOperationException("Cannot delete a payment method that is in use.");
 

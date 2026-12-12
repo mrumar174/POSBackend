@@ -115,6 +115,7 @@ namespace POS.Web.Controllers.Catalog
             return Ok(await _productService.GetBarcodeLabelsAsync(productIds));
         }
 
+        [RequirePermission("Products.Edit")]
         [HttpPost("{id:int}/generate-barcode")]
         [ProducesResponseType(typeof(ProductDto), StatusCodes.Status200OK)]
         [ProducesResponseType(StatusCodes.Status400BadRequest)]

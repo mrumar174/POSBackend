@@ -1,4 +1,6 @@
-﻿using Microsoft.EntityFrameworkCore;
+﻿using POS.Entities.IServices.Finance;
+using Microsoft.EntityFrameworkCore;
+using POS.Entities.Services.Catalog;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using POS.DTOs.Catalog;
 using POS.DTOs.Common;
@@ -17,15 +19,22 @@ namespace POS.Entities.Services
         private readonly ApplicationDbContext _db;
         private readonly ICurrentUserService _currentUser;
         private readonly IBatchService _batchService;
+        private readonly ITillPeriodService _periods;
+        private readonly IShopLock _shopLock;
+
         public PurchaseService(
             ApplicationDbContext db, 
             ICurrentUserService currentUser,
-            IBatchService batchService
+            IBatchService batchService,
+            ITillPeriodService periods,
+            IShopLock shopLock
             )
         {
             _db = db;
             _currentUser = currentUser;
             _batchService = batchService;
+            _periods = periods;
+            _shopLock = shopLock;
         }
 
         private IQueryable<PurchaseDto> ProjectToDto() =>
@@ -58,6 +67,9 @@ namespace POS.Entities.Services
                         ProductId = d.ProductId,
                         ProductName = d.Product.Name,
                         Quantity = d.Quantity,
+                        PackId = d.PackId,
+                        PackName = d.Pack != null ? d.Pack.Name : null,
+                        PiecesPerPack = d.PiecesPerPack,
                         PurchasePrice = d.PurchasePrice,
                         DiscountType = d.DiscountType,
                         DiscountValue = d.DiscountValue,
@@ -71,8 +83,21 @@ namespace POS.Entities.Services
                     }).ToList()
                 });
 
-        public async Task<List<PurchaseDto>> GetAllAsync()
-            => await ProjectToDto().OrderByDescending(p => p.PurchaseDate).ThenByDescending(p => p.Id).ToListAsync();
+        public async Task<PagedResultDto<PurchaseDto>> SearchAsync(DocumentQueryDto query)
+        {
+            var q = ProjectToDto();
+
+            if (!string.IsNullOrWhiteSpace(query.Search))
+            {
+                var text = query.Search.Trim();
+                q = q.Where(p => p.InvoiceNo.Contains(text) || p.SupplierName.Contains(text));
+            }
+            if (query.FromDate.HasValue) q = q.Where(p => p.PurchaseDate >= query.FromDate.Value.Date);
+            if (query.ToDate.HasValue) q = q.Where(p => p.PurchaseDate < query.ToDate.Value.Date.AddDays(1));
+
+            return await q.OrderByDescending(p => p.PurchaseDate).ThenByDescending(p => p.Id)
+                .ToPagedAsync(query.Page, query.PageSize);
+        }
 
         public async Task<PurchaseDto?> GetByIdAsync(int id)
             => await ProjectToDto().FirstOrDefaultAsync(p => p.Id == id);
@@ -87,14 +112,19 @@ namespace POS.Entities.Services
                 var shopId = _currentUser.ShopId
                     ?? throw new InvalidOperationException("No shop selected for the current session.");
 
-                var invoiceNo = await GenerateNextInvoiceNoAsync(shopId);
                 var (subTotal, grandTotal) = CalculateTotals(dto.Items, dto.DiscountType, dto.DiscountValue, dto.Tax, out _);
                 var headerDiscount = ComputeDiscountAmount(dto.DiscountType, dto.DiscountValue, subTotal, dto.Items.Sum(i => i.Quantity));
+
+                var paidInCash = dto.PaidAmount > 0 && await _periods.IsCashAsync(dto.PaymentMethodId);
+                if (paidInCash) await _periods.EnsureCanAddAsync(shopId, dto.PurchaseDate);
 
                 using var transaction = await _db.Database.BeginTransactionAsync();
                 try
                 {
+                    await _shopLock.AcquireAsync(shopId);
+                    var invoiceNo = await GenerateNextInvoiceNoAsync(shopId);
                     var batches = await ResolveBatchesAsync(dto.Items);
+                    var sizes = await PackSizes.LoadAsync(_db, dto.Items.Select(i => (i.ProductId, i.PackId)));
                     var purchase = new Purchase
                     {
                         InvoiceNo = invoiceNo,
@@ -127,6 +157,8 @@ namespace POS.Entities.Services
                             ProductId = item.ProductId,
                             Batch = batches[i],
                             Quantity = item.Quantity,
+                            PackId = item.PackId,
+                            PiecesPerPack = sizes.PiecesPer(item.ProductId, item.PackId),
                             PurchasePrice = item.PurchasePrice,
                             DiscountType = item.DiscountType,
                             DiscountValue = item.DiscountValue,
@@ -154,6 +186,7 @@ namespace POS.Entities.Services
                             PaymentDate = purchase.PurchaseDate,
                             Amount = dto.PaidAmount,
                             PaymentMethodId = dto.PaymentMethodId.Value,
+                            RegisterSessionId = paidInCash ? await _periods.GetOpenShiftIdAsync(shopId) : null,
                             ReferenceNo = purchase.InvoiceNo,
                             Remarks = $"Initial payment for Invoice {purchase.InvoiceNo}"
                         };
@@ -162,7 +195,7 @@ namespace POS.Entities.Services
                     }
 
                     // Append Inventory changes
-                    AddStockTransactions(purchase, dto.Items, batches);
+                    AddStockTransactions(purchase);
 
                     await _db.SaveChangesAsync(); // Save 2: Commits Payments and Stock Transactions
                     await transaction.CommitAsync();
@@ -185,10 +218,8 @@ namespace POS.Entities.Services
 
         public async Task<PurchaseDto> UpdateAsync(int id, CreatePurchaseDto dto)
         {
-            var purchase = await _db.Purchases
-                .Include(p => p.PurchaseDetails)
-                .FirstOrDefaultAsync(p => p.Id == id)
-                ?? throw new KeyNotFoundException($"Purchase {id} not found.");
+            using var transaction = await _db.Database.BeginTransactionAsync();
+            var purchase = await LockAndLoadAsync(id);
 
             var hasReturns = await _db.PurchaseReturns.AnyAsync(r => r.PurchaseId == id);
             if (hasReturns)
@@ -202,10 +233,11 @@ namespace POS.Entities.Services
             if (dto.PaidAmount > grandTotal)
                 throw new InvalidOperationException("The paid amount cannot exceed the new grand total of the invoice.");
 
-            using var transaction = await _db.Database.BeginTransactionAsync();
             try
             {
                 var batches = await ResolveBatchesAsync(dto.Items);
+                var sizes = await PackSizes.LoadAsync(_db, dto.Items.Select(i => (i.ProductId, i.PackId)),
+                    purchase.PurchaseDetails.Select(d => (d.ProductId, d.PackId, d.PiecesPerPack)));
 
                 // 1. Reverse old stock impact
                 var oldStockRows = await _db.StockTransactions
@@ -238,6 +270,11 @@ namespace POS.Entities.Services
                 var existingPayments = await _db.SupplierPayments
                     .Where(sp => sp.PurchaseId == purchase.Id)
                     .ToListAsync();
+                var paidInCash = dto.PaidAmount > 0 && await _periods.IsCashAsync(dto.PaymentMethodId);
+
+                if (existingPayments.Sum(p => p.Amount) != dto.PaidAmount ||
+                    existingPayments.Any(p => p.PaymentMethodId != dto.PaymentMethodId))
+                    await EnsureCanChangePaymentsAsync(existingPayments);
 
                 if (existingPayments.Any())
                 {
@@ -254,6 +291,9 @@ namespace POS.Entities.Services
 
                         if (dto.PaymentMethodId.HasValue)
                             firstPayment.PaymentMethodId = dto.PaymentMethodId.Value;
+                        firstPayment.RegisterSessionId = paidInCash
+                            ? firstPayment.RegisterSessionId ?? await _periods.GetOpenShiftIdAsync(purchase.ShopId)
+                            : null;
 
                         // Clean up any extra fragments if there were multiple payments
                         // so the total strictly matches the inline form
@@ -278,6 +318,7 @@ namespace POS.Entities.Services
                         PaymentDate = DateTime.Now,
                         Amount = dto.PaidAmount,
                         PaymentMethodId = dto.PaymentMethodId.Value,
+                        RegisterSessionId = paidInCash ? await _periods.GetOpenShiftIdAsync(shopId) : null,
                         ReferenceNo = purchase.InvoiceNo,
                         Remarks = $"Payment recorded during invoice update."
                     });
@@ -295,6 +336,8 @@ namespace POS.Entities.Services
                         ProductId = item.ProductId,
                         Batch = batches[i],
                         Quantity = item.Quantity,
+                        PackId = item.PackId,
+                        PiecesPerPack = sizes.PiecesPer(item.ProductId, item.PackId),
                         PurchasePrice = item.PurchasePrice,
                         DiscountType = item.DiscountType,
                         DiscountValue = item.DiscountValue,
@@ -307,7 +350,7 @@ namespace POS.Entities.Services
                 await _db.SaveChangesAsync();
 
                 // 6. Re-apply stock
-                AddStockTransactions(purchase, dto.Items, batches);
+                AddStockTransactions(purchase);
 
                 await _db.SaveChangesAsync();
 
@@ -329,10 +372,8 @@ namespace POS.Entities.Services
 
         public async Task DeleteAsync(int id)
         {
-            var purchase = await _db.Purchases
-                .Include(p => p.PurchaseDetails)
-                .FirstOrDefaultAsync(p => p.Id == id)
-                ?? throw new KeyNotFoundException($"Purchase {id} not found.");
+            using var transaction = await _db.Database.BeginTransactionAsync();
+            var purchase = await LockAndLoadAsync(id);
 
             // Returns still block deletion — reversing stock/financials against a
             // return that references this purchase is a much bigger operation than
@@ -341,7 +382,6 @@ namespace POS.Entities.Services
             if (hasReturns)
                 throw new InvalidOperationException("Cannot delete a purchase that has returns recorded against it. Delete the return(s) first.");
 
-            using var transaction = await _db.Database.BeginTransactionAsync();
             try
             {
                 var stockRows = await _db.StockTransactions
@@ -351,6 +391,7 @@ namespace POS.Entities.Services
                 var payments = await _db.SupplierPayments
                     .Where(sp => sp.PurchaseId == id)
                     .ToListAsync();
+                await EnsureCanChangePaymentsAsync(payments);
 
                 _db.StockTransactions.RemoveRange(stockRows);
                 _db.SupplierPayments.RemoveRange(payments);
@@ -371,16 +412,36 @@ namespace POS.Entities.Services
             }
         }
 
-        private void AddStockTransactions(Purchase purchase, List<CreatePurchaseDetailDto> items, List<ProductBatch?> batches)
+        /// <summary>Takes the shop lock first, so the purchase is read after any other change to it is finished.</summary>
+        private async Task<Purchase> LockAndLoadAsync(int id)
         {
-            for (int i = 0; i < items.Count; i++)
+            var shopId = await _db.Purchases.Where(p => p.Id == id).Select(p => (int?)p.ShopId).FirstOrDefaultAsync()
+                ?? throw new KeyNotFoundException($"Purchase {id} not found.");
+            await _shopLock.AcquireAsync(shopId);
+
+            return await _db.Purchases
+                .Include(p => p.PurchaseDetails)
+                .FirstOrDefaultAsync(p => p.Id == id)
+                ?? throw new KeyNotFoundException($"Purchase {id} not found.");
+        }
+
+        private async Task EnsureCanChangePaymentsAsync(List<SupplierPayment> payments)
+        {
+            foreach (var payment in payments)
+                if (await _periods.IsCashAsync(payment.PaymentMethodId))
+                    await _periods.EnsureCanChangeAsync(payment.ShopId, payment.PaymentDate, payment.RegisterSessionId);
+        }
+
+        private void AddStockTransactions(Purchase purchase)
+        {
+            foreach (var d in purchase.PurchaseDetails)
             {
                 _db.StockTransactions.Add(new StockTransaction
                 {
-                    ProductId = items[i].ProductId,
-                    Batch = batches[i],
+                    ProductId = d.ProductId,
+                    Batch = d.Batch,
                     TransactionType = StockTransactionType.PURCHASE,
-                    QuantityIn = items[i].Quantity,
+                    QuantityIn = d.Pieces(),
                     QuantityOut = 0,
                     ReferenceType = "Purchase",
                     ReferenceId = purchase.Id,
@@ -438,45 +499,14 @@ namespace POS.Entities.Services
                 ?? throw new InvalidOperationException("Shop not found.");
 
             var prefix = string.IsNullOrWhiteSpace(shop.InvoicePrefix) ? "PUR" : shop.InvoicePrefix;
-
-            var invoiceNos = await _db.Purchases
-                .IgnoreQueryFilters()
-                .Where(p => p.ShopId == shopId)
-                .Select(p => p.InvoiceNo)
-                .ToListAsync();
-
-            var maxNumber = 0;
-            var searchPrefix = prefix + "-";
-            foreach (var invoiceNo in invoiceNos)
-            {
-                if (invoiceNo.StartsWith(searchPrefix) &&
-                    int.TryParse(invoiceNo.AsSpan(searchPrefix.Length), out var num) && num > maxNumber)
-                    maxNumber = num;
-            }
-
-            return $"{prefix}-{(maxNumber + 1):D5}";
+            return await DocumentNumbers.NextAsync(_db, shopId, "Purchase", prefix,
+                _db.Purchases.IgnoreQueryFilters().Where(x => x.ShopId == shopId).Select(x => x.InvoiceNo));
         }
 
         private async Task<string> GenerateNextPaymentNoAsync(int shopId)
         {
-            var prefix = "PAY"; // Alternatively configure a 'PaymentPrefix' in Shop settings
-
-            var paymentNos = await _db.SupplierPayments
-                .IgnoreQueryFilters()
-                .Where(sp => sp.ShopId == shopId)
-                .Select(sp => sp.PaymentNo)
-                .ToListAsync();
-
-            var maxNumber = 0;
-            var searchPrefix = prefix + "-";
-            foreach (var paymentNo in paymentNos)
-            {
-                if (paymentNo.StartsWith(searchPrefix) &&
-                    int.TryParse(paymentNo.AsSpan(searchPrefix.Length), out var num) && num > maxNumber)
-                    maxNumber = num;
-            }
-
-            return $"{prefix}-{(maxNumber + 1):D5}";
+            return await DocumentNumbers.NextAsync(_db, shopId, "SupplierPayment", "PAY",
+                _db.SupplierPayments.IgnoreQueryFilters().Where(x => x.ShopId == shopId).Select(x => x.PaymentNo));
         }
 
         private static decimal ComputeDiscountAmount(DiscountType type, decimal discountValue, decimal baseAmount, decimal quantity)

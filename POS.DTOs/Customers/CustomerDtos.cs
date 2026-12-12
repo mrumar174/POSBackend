@@ -3,7 +3,9 @@ namespace POS.DTOs.Customers
     public enum CustomerCreditType
     {
         Credit = 1,
-        Payment = 2
+        Payment = 2,
+        /// <summary>Goods returned against an unpaid invoice. Only a sale return creates it.</summary>
+        Return = 3
     }
 
     public class CustomerDto
@@ -50,7 +52,7 @@ namespace POS.DTOs.Customers
     {
         public int Id { get; set; }
         public DateTime Date { get; set; }
-        public string Type { get; set; } = default!; // "Sale", "Credit", "Payment", "Opening Balance"
+        public string Type { get; set; } = default!; // "Sale", "Credit", "Payment", "Return", "Opening Balance"
         public string ReferenceNo { get; set; } = default!; // InvoiceNo or CreditNo
         public int? SaleId { get; set; }
         public decimal TotalAmount { get; set; }
@@ -77,7 +79,7 @@ namespace POS.DTOs.Customers
         public int? SaleId { get; set; }
         public string? InvoiceNo { get; set; }
         public DateTime TransactionDate { get; set; }
-        public string Type { get; set; } = default!; // "Credit" or "Payment"
+        public string Type { get; set; } = default!; // "Credit", "Payment" or "Return"
         public decimal Amount { get; set; }
         public int? PaymentMethodId { get; set; }
         public string? PaymentMethodName { get; set; }
@@ -99,6 +101,8 @@ namespace POS.DTOs.Customers
 
     public class CustomerCreditQueryDto
     {
+        /// <summary>Part of the number, customer name or phone, invoice, reference or remarks.</summary>
+        public string? Search { get; set; }
         public int? CustomerId { get; set; }
         public CustomerCreditType? Type { get; set; }
         public string? CreditNo { get; set; }

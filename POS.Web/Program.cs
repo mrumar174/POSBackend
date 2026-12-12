@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using Microsoft.OpenApi.Models;
@@ -31,10 +32,27 @@ using POS.Entities.Services.Sales;
 using POS.Entities.Services.Settings;
 using POS.Entities.Services.Temancy;
 using POS.Web.BackgroundServices;
+using POS.Web.Hosting;
 using POS.Web.Services;
+using POS.Web.Setup;
 using System.Text;
+using System.Threading.RateLimiting;
+
+// One-off maintenance command, see Setup/SetupSecretsCommand.cs
+if (SetupSecretsCommand.IsRequested(args))
+    return SetupSecretsCommand.Run(Directory.GetCurrentDirectory());
 
 var builder = WebApplication.CreateBuilder(args);
+
+// ---------------------------------------------------------------
+// Log files, one unhandled-error answer and a health page (/health)
+// ---------------------------------------------------------------
+builder.Logging.AddProvider(new FileLoggerProvider(
+    builder.Environment.ContentRootPath,
+    builder.Configuration.GetSection("FileLog").Get<FileLoggerOptions>() ?? new FileLoggerOptions()));
+builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
+builder.Services.AddProblemDetails();
+builder.Services.AddHealthChecks().AddCheck<DatabaseHealthCheck>("database");
 
 // ---------------------------------------------------------------
 // Controllers + AutoMapper
@@ -65,6 +83,7 @@ builder.Services.AddScoped<IUserService, UserService>();
 builder.Services.AddScoped<IBrandService, BrandService>();
 builder.Services.AddScoped<IUnitService, UnitService>();
 builder.Services.AddScoped<IProductService, ProductService>();
+builder.Services.AddScoped<IProductImportService, POS.Entities.Services.Catalog.Import.ProductImportService>();
 builder.Services.AddScoped<ISupplierService, SupplierService>();
 builder.Services.AddScoped<ICustomerService, CustomerService>();
 builder.Services.AddScoped<ICustomerCreditService, CustomerCreditService>();
@@ -74,6 +93,7 @@ builder.Services.AddScoped<ISupplierPaymentService, SupplierPaymentService>();
 builder.Services.AddScoped<IPurchaseReturnService, PurchaseReturnService>();
 builder.Services.AddScoped<IStockService, StockService>();
 builder.Services.AddScoped<ICompanySettingsService, CompanySettingsService>();
+builder.Services.AddScoped<IActivityLogService, ActivityLogService>();
 builder.Services.AddScoped<ISaleService, SaleService>();
 builder.Services.AddScoped<ISaleReturnService, SaleReturnService>();
 builder.Services.AddScoped<IExpenseCategoryService, ExpenseCategoryService>();
@@ -82,14 +102,18 @@ builder.Services.AddScoped<IDailyCashClosingService, DailyCashClosingService>();
 builder.Services.AddScoped<IRegisterSessionService, RegisterSessionService>();
 builder.Services.AddScoped<IReportService, ReportService>();
 builder.Services.AddScoped<IBatchService, BatchService>();
+builder.Services.AddScoped<IShopLock, SqlShopLock>();
+builder.Services.AddScoped<ITillPeriodService, TillPeriodService>();
+builder.Services.AddScoped<ICashSummaryService, CashSummaryService>();
+builder.Services.AddScoped<IProductCostService, ProductCostService>();
 builder.Services.AddSingleton<IBackupService, BackupService>();   // singleton: job progress lives in memory
 builder.Services.AddHostedService<AutoBackupHostedService>();
+builder.Services.AddHostedService<ActivityLogCleanupHostedService>();
 // ---------------------------------------------------------------
 // JWT Authentication — required because controllers use [Authorize].
 // ICurrentUserService reads tenant_id/shop_id claims from this token.
 // ---------------------------------------------------------------
-var jwtKey = builder.Configuration["Jwt:Key"]
-    ?? throw new InvalidOperationException("Jwt:Key is missing from appsettings.json.");
+var jwtKey = JwtKeyCheck.GetValidKey(builder.Configuration, builder.Environment);
 
 builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
     .AddJwtBearer(options =>
@@ -108,6 +132,28 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
     });
 
 builder.Services.AddAuthorization();
+
+// ---------------------------------------------------------------
+// Rate limits per IP address: slows down password guessing and fake signups.
+// ---------------------------------------------------------------
+builder.Services.AddRateLimiter(options =>
+{
+    static FixedWindowRateLimiterOptions Limit(int permits, TimeSpan window) =>
+        new() { PermitLimit = permits, Window = window, QueueLimit = 0 };
+
+    static string ClientIp(HttpContext context) =>
+        context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+
+    options.AddPolicy("login", context =>
+        RateLimitPartition.GetFixedWindowLimiter(ClientIp(context), _ => Limit(10, TimeSpan.FromMinutes(1))));
+    options.AddPolicy("signup", context =>
+        RateLimitPartition.GetFixedWindowLimiter(ClientIp(context), _ => Limit(5, TimeSpan.FromHours(1))));
+
+    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    options.OnRejected = async (context, token) =>
+        await context.HttpContext.Response.WriteAsJsonAsync(
+            new { message = "Too many attempts. Please wait a little and try again." }, token);
+});
 
 // ---------------------------------------------------------------
 // Swagger — with a Bearer-token box so [Authorize] endpoints are
@@ -140,11 +186,10 @@ builder.Services.AddSwaggerGen(options =>
     });
 });
 
+// Websites on another address that may call this API. Not needed when the API serves the website itself (see README).
+var allowedOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>() ?? [];
 builder.Services.AddCors(options =>
-{
-    options.AddPolicy("AllowAngularDev", policy =>
-        policy.WithOrigins("http://localhost:4200").AllowAnyHeader().AllowAnyMethod());
-});
+    options.AddDefaultPolicy(policy => policy.WithOrigins(allowedOrigins).AllowAnyHeader().AllowAnyMethod()));
 
 // ---------------------------------------------------------------
 // Custom Authorization Handlers
@@ -156,21 +201,59 @@ builder.Services.AddSingleton<IAuthorizationMiddlewareResultHandler, POS.Web.Aut
 
 var app = builder.Build();
 
+// One-off maintenance command, see Setup/SetupPermissionsCommand.cs
+if (SetupPermissionsCommand.IsRequested(args))
+    return await SetupPermissionsCommand.RunAsync(app.Services, args);
+
 // ---------------------------------------------------------------
 // Pipeline
 // ---------------------------------------------------------------
-app.UseSwagger();
-app.UseSwaggerUI(options =>
+app.UseExceptionHandler();
+
+if (app.Environment.IsDevelopment())
 {
-    options.SwaggerEndpoint("/swagger/v1/swagger.json", "POS API v1");
-    options.RoutePrefix = string.Empty; // Swagger UI is served at "/" so it's the first thing you see on run
-});
+    app.UseSwagger();
+    app.UseSwaggerUI(options =>
+    {
+        options.SwaggerEndpoint("/swagger/v1/swagger.json", "POS API v1");
+        options.RoutePrefix = string.Empty; // Swagger UI is served at "/" so it's the first thing you see on run
+    });
+}
 
 app.UseHttpsRedirection();
-app.UseCors("AllowAngularDev");
+
+// On the live server the built website is in wwwroot, so one address serves everything.
+var servesWebsite = app.Environment.WebRootFileProvider.GetFileInfo("index.html").Exists;
+var websiteFiles = new StaticFileOptions
+{
+    // index.html names the files of the newest version, so browsers must ask for it every time.
+    OnPrepareResponse = context =>
+    {
+        if (context.File.Name == "index.html") context.Context.Response.Headers.CacheControl = "no-cache";
+    }
+};
+if (servesWebsite)
+{
+    app.UseDefaultFiles();
+    app.UseStaticFiles(websiteFiles);
+}
+
+app.UseCors();
+app.UseRateLimiter();
 app.UseAuthentication(); // must run before UseAuthorization — ICurrentUserService depends on this populating HttpContext.User
 app.UseAuthorization();
 
 app.MapControllers();
+app.MapHealthChecks("/health");
+
+if (servesWebsite)
+{
+    app.MapFallback("/api/{**path}", () => Results.NotFound());
+    app.MapFallbackToFile("index.html", websiteFiles); // pages such as /sales/new exist only inside the website
+}
 
 app.Run();
+return 0;
+
+/// <summary>Public so that POS.Tests can start the real application.</summary>
+public partial class Program;

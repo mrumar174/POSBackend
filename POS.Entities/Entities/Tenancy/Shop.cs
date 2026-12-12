@@ -20,6 +20,9 @@ namespace POS.Entities.Tenancy
         /// <summary>Invoice/document number prefixes can be per-shop so two branches never collide, e.g. "LHR-SAL-00001" vs "ISB-SAL-00001".</summary>
         public string? InvoicePrefix { get; set; }
 
+        /// <summary>Printed on the receipts and reports of this shop instead of the business logo. See LogoImage.</summary>
+        public string? Logo { get; set; }
+
         // Navigation
         public Tenant Tenant { get; set; } = default!;
         public ICollection<UserShop> UserShops { get; set; } = new List<UserShop>();

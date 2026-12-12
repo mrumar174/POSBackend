@@ -7,8 +7,10 @@ namespace POS.Web.Authorization
         protected override Task HandleRequirementAsync(
             AuthorizationHandlerContext context, PermissionRequirement requirement)
         {
+            // "A|B" means A or B, see RequirePermissionAttribute.
+            var anyOf = requirement.Permission.Split('|');
             var hasPermission = context.User.Claims
-                .Any(c => c.Type == "permission" && c.Value == requirement.Permission);
+                .Any(c => c.Type == "permission" && anyOf.Contains(c.Value));
 
             if (hasPermission)
                 context.Succeed(requirement);

@@ -1,4 +1,5 @@
-﻿using Microsoft.AspNetCore.Authorization;
+﻿using POS.DTOs.Common;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using POS.DTOs.Sales;
 using POS.Entities.IServices.Sales;
@@ -18,10 +19,10 @@ namespace POS.Web.Controllers
             _saleService = saleService;
         }
 
-        [HttpGet]
-        [ProducesResponseType(typeof(List<SaleDto>), StatusCodes.Status200OK)]
-        public async Task<ActionResult<List<SaleDto>>> GetAll()
-            => Ok(await _saleService.GetAllAsync());
+        [HttpGet("search")]
+        [ProducesResponseType(typeof(PagedResultDto<SaleDto>), StatusCodes.Status200OK)]
+        public async Task<ActionResult<PagedResultDto<SaleDto>>> Search([FromQuery] DocumentQueryDto query)
+            => Ok(await _saleService.SearchAsync(query));
 
         [HttpGet("held")]
         [ProducesResponseType(typeof(List<SaleDto>), StatusCodes.Status200OK)]
@@ -63,8 +64,10 @@ namespace POS.Web.Controllers
             catch (InvalidOperationException ex) { return BadRequest(new { message = ex.Message }); }
         }
 
-        [RequirePermission("Sales.Delete")]
+        // Whoever sells may throw away a held (parked) bill; a completed bill needs Sales.Delete (checked by the service).
+        [RequirePermission("Sales.Delete", "Sales.Create")]
         [HttpDelete("{id:int}")]
+        [ProducesResponseType(StatusCodes.Status403Forbidden)]
         [ProducesResponseType(StatusCodes.Status204NoContent)]
         [ProducesResponseType(StatusCodes.Status400BadRequest)]
         [ProducesResponseType(StatusCodes.Status404NotFound)]
@@ -76,6 +79,7 @@ namespace POS.Web.Controllers
                 return NoContent();
             }
             catch (KeyNotFoundException) { return NotFound(); }
+            catch (UnauthorizedAccessException ex) { return StatusCode(StatusCodes.Status403Forbidden, new { message = ex.Message }); }
             catch (InvalidOperationException ex) { return BadRequest(new { message = ex.Message }); }
         }
     }

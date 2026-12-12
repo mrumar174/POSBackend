@@ -21,6 +21,7 @@ namespace POS.Web.Controllers
             _purchaseService = purchaseService;
         }
 
+        [RequirePermission("Purchases.View")]
         [HttpGet("search")]
         [ProducesResponseType(typeof(PagedResultDto<PurchaseReturnDto>), StatusCodes.Status200OK)]
         public async Task<ActionResult<PagedResultDto<PurchaseReturnDto>>> Search(
@@ -47,6 +48,7 @@ namespace POS.Web.Controllers
 
         // Reuses IPurchaseService directly — the dropdown of purchases to
         // return against, scoped to the chosen supplier.
+        [RequirePermission("Purchases.View")]
         [HttpGet("purchases-by-supplier")]
         [ProducesResponseType(typeof(List<PurchaseDto>), StatusCodes.Status200OK)]
         public async Task<ActionResult<List<PurchaseDto>>> GetPurchasesBySupplier([FromQuery] int supplierId)
@@ -54,6 +56,7 @@ namespace POS.Web.Controllers
 
         // Reuses IPurchaseService directly — once a purchase is picked, this
         // returns its full item list so the return form can prefill rows.
+        [RequirePermission("Purchases.View")]
         [HttpGet("purchase-items/{purchaseId:int}")]
         [ProducesResponseType(typeof(PurchaseDto), StatusCodes.Status200OK)]
         [ProducesResponseType(StatusCodes.Status404NotFound)]
@@ -63,6 +66,7 @@ namespace POS.Web.Controllers
             return purchase is null ? NotFound() : Ok(purchase);
         }
 
+        [RequirePermission("Purchases.View")]
         [HttpGet("{id:int}")]
         [ProducesResponseType(typeof(PurchaseReturnDto), StatusCodes.Status200OK)]
         [ProducesResponseType(StatusCodes.Status404NotFound)]

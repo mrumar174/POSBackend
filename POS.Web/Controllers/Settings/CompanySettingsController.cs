@@ -25,12 +25,24 @@ namespace POS.Web.Controllers
             return Ok(await _companySettingsService.GetAsync());
         }
 
+        /// <summary>Logo, names and address for the top of receipts and reports. Every logged-in user may read it.</summary>
+        [HttpGet("print-header")]
+        public async Task<ActionResult<PrintHeaderDto>> PrintHeader()
+            => Ok(await _companySettingsService.GetPrintHeaderAsync());
+
         [RequirePermission("CompanySettings.Edit")]
         [HttpPut]
         [ProducesResponseType(typeof(CompanySettingsDto), StatusCodes.Status200OK)]
         public async Task<ActionResult<CompanySettingsDto>> Update(UpdateCompanySettingsDto dto)
         {
-            return Ok(await _companySettingsService.UpdateAsync(dto));
+            try
+            {
+                return Ok(await _companySettingsService.UpdateAsync(dto));
+            }
+            catch (InvalidOperationException ex)
+            {
+                return BadRequest(ex.Message);
+            }
         }
     }
 }

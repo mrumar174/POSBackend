@@ -1,4 +1,5 @@
-﻿using POS.DTOs.Inventory;
+﻿using POS.DTOs.Common;
+using POS.DTOs.Inventory;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -14,7 +15,7 @@ namespace POS.Entities.IServices.Inventory
         Task<decimal> GetProductStockAsync(int productId);
 
         // Adjustments
-        Task<List<StockAdjustmentDto>> GetAllAdjustmentsAsync();
+        Task<PagedResultDto<StockAdjustmentDto>> SearchAdjustmentsAsync(DocumentQueryDto query);
         Task<StockAdjustmentDto?> GetAdjustmentByIdAsync(int id);
         Task<StockAdjustmentDto> CreateAdjustmentAsync(CreateStockAdjustmentDto dto);
         Task<StockAdjustmentDto> UpdateAdjustmentAsync(int id, CreateStockAdjustmentDto dto);

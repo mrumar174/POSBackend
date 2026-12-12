@@ -35,6 +35,7 @@ namespace POS.DTOs.Auth
         public string? Address { get; set; }
         public string? City { get; set; }
         public string MainShopName { get; set; } = "Main Branch";
+        public string? Logo { get; set; }
 
         // First admin user
         public string AdminUserName { get; set; } = default!;

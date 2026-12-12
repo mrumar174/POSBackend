@@ -1,4 +1,5 @@
-﻿using Microsoft.AspNetCore.Authorization;
+﻿using POS.DTOs.Common;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using POS.DTOs.Inventory;
 using POS.Entities.IServices;
@@ -45,10 +46,10 @@ namespace POS.Web.Controllers
         // 2. Stock Adjustments
         // ==========================================
 
-        [HttpGet("adjustments")]
-        [ProducesResponseType(typeof(List<StockAdjustmentDto>), StatusCodes.Status200OK)]
-        public async Task<ActionResult<List<StockAdjustmentDto>>> GetAllAdjustments()
-            => Ok(await _stockService.GetAllAdjustmentsAsync());
+        [HttpGet("adjustments/search")]
+        [ProducesResponseType(typeof(PagedResultDto<StockAdjustmentDto>), StatusCodes.Status200OK)]
+        public async Task<ActionResult<PagedResultDto<StockAdjustmentDto>>> SearchAdjustments([FromQuery] DocumentQueryDto query)
+            => Ok(await _stockService.SearchAdjustmentsAsync(query));
 
         [HttpGet("adjustments/{id:int}")]
         [ProducesResponseType(typeof(StockAdjustmentDto), StatusCodes.Status200OK)]

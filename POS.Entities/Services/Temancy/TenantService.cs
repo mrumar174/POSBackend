@@ -5,6 +5,7 @@ using POS.Entities.Data;
 using POS.Entities.Entities.Tenancy;
 using POS.Entities.Identity;
 using POS.Entities.IServices.Tenancy;
+using POS.Entities.Settings;
 using POS.Entities.Tenancy;
 using System;
 using System.Collections.Generic;
@@ -18,7 +19,6 @@ namespace POS.Entities.Services.Temancy
     {
         private const int TrialDays = 3;
         private const string SuperAdminRoleName = "Admin";
-        private static readonly string[] PlatformOnlyPermissionPrefixes = { "Tenants.", "Permissions." };
         private readonly ApplicationDbContext _db;
         private readonly ICurrentUserService _currentUser;
 
@@ -58,7 +58,16 @@ namespace POS.Entities.Services.Temancy
             => await TenantsWithCounts().ToListAsync();
 
         public async Task<TenantDto?> GetByIdAsync(int id)
-            => await TenantsWithCounts().FirstOrDefaultAsync(t => t.Id == id);
+        {
+            var tenant = await TenantsWithCounts().FirstOrDefaultAsync(t => t.Id == id);
+            if (tenant != null)
+                tenant.Logo = await SettingsOf(id).Select(c => c.LogoPath).FirstOrDefaultAsync();
+            return tenant;
+        }
+
+        /// <summary>The business logo and name are in the tenant's company settings, which the receipts read.</summary>
+        private IQueryable<CompanySettings> SettingsOf(int tenantId) =>
+            _db.CompanySettings.IgnoreQueryFilters().Where(c => c.TenantId == tenantId && c.IsActive);
 
         public async Task<TenantDto> CreateAsync(CreateTenantDto dto)
         {
@@ -81,6 +90,7 @@ namespace POS.Entities.Services.Temancy
                 subscriptionEnd = dto.SubscriptionEndDate.Value.Date;
             }
 
+            var logo = LogoImage.Clean(dto.Logo);
             var slug = await GenerateUniqueSlugAsync(dto.BusinessName);
             var code = await GenerateNextCodeAsync();
 
@@ -141,14 +151,23 @@ namespace POS.Entities.Services.Temancy
                 .Select(p => new { p.Id, p.Name })
                 .ToListAsync();
 
-            foreach (var p in permissions.Where(p =>
-                         !PlatformOnlyPermissionPrefixes.Any(prefix => (p.Name ?? "").StartsWith(prefix))))
+            foreach (var p in permissions.Where(p => !PlatformPermissions.IsPlatformOnly(p.Name)))
             {
                 _db.RolePermissions.Add(new RolePermission { RoleId = role.Id, PermissionId = p.Id });
             }
 
             if (adminUser != null)
                 _db.UserRoles.Add(new UserRole { UserId = adminUser.Id, RoleId = role.Id });
+
+            _db.CompanySettings.Add(new CompanySettings
+            {
+                TenantId = tenant.Id,
+                CompanyName = dto.BusinessName,
+                Address = dto.Address,
+                ContactNo = dto.ContactNo,
+                Email = dto.Email,
+                LogoPath = logo
+            });
 
             await _db.SaveChangesAsync();
             await transaction.CommitAsync();
@@ -176,6 +195,13 @@ namespace POS.Entities.Services.Temancy
             tenant.City = dto.City;
             tenant.MaxShops = dto.MaxShops;
             tenant.MaxUsers = dto.MaxUsers;
+
+            var logo = LogoImage.Clean(dto.Logo);
+            var settings = await SettingsOf(tenant.Id).FirstOrDefaultAsync();
+            if (settings is null)
+                _db.CompanySettings.Add(new CompanySettings { TenantId = tenant.Id, CompanyName = tenant.BusinessName, LogoPath = logo });
+            else
+                settings.LogoPath = logo;
 
             await _db.SaveChangesAsync();
 

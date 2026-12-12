@@ -1,5 +1,6 @@
 ﻿using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using POS.DTOs.Auth;
 using POS.Entities.Common;
 using POS.Entities.IServices.Identity;
@@ -22,6 +23,7 @@ namespace POS.Web.Controllers.Identity
         }
 
         [AllowAnonymous]
+        [EnableRateLimiting("login")]
         [HttpPost("login")]
         public async Task<ActionResult<AuthResponseDto>> Login(LoginDto dto)
         {
@@ -49,6 +51,7 @@ namespace POS.Web.Controllers.Identity
             return user is null ? NotFound() : Ok(user);
         }
         [AllowAnonymous]
+        [EnableRateLimiting("signup")]
         [HttpPost("signup")]
         public async Task<ActionResult<AuthResponseDto>> Signup(TenantSignupDto dto)
         {

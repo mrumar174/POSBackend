@@ -11,5 +11,6 @@ namespace POS.Entities.IServices.Settings
     {
         Task<CompanySettingsDto> GetAsync();
         Task<CompanySettingsDto> UpdateAsync(UpdateCompanySettingsDto dto);
+        Task<PrintHeaderDto> GetPrintHeaderAsync();
     }
 }

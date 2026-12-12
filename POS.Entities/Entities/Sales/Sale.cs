@@ -30,6 +30,9 @@ namespace POS.Entities.Sales
         public int? PaymentMethodId { get; set; }
         public PaymentMethod? PaymentMethod { get; set; }
 
+        /// <summary>Sent by the till, one per bill, so a repeated request never saves the bill twice.</summary>
+        public Guid? RequestId { get; set; }
+
         public int? RegisterSessionId { get; set; }
         public RegisterSession? RegisterSession { get; set; }
 

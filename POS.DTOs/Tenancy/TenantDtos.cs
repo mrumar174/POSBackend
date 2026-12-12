@@ -23,6 +23,9 @@ namespace POS.DTOs.Tenancy
         // IsolatedConnectionString deliberately NOT exposed — internal only.
         public int ShopCount { get; set; }
         public int UserCount { get; set; }
+
+        /// <summary>The business logo. Only filled when one tenant is read, not in the list.</summary>
+        public string? Logo { get; set; }
     }
 
     public class UpdateTenantDto
@@ -36,6 +39,8 @@ namespace POS.DTOs.Tenancy
         public string? City { get; set; }
         public int MaxShops { get; set; }
         public int MaxUsers { get; set; }
+        /// <summary>Replaces the business logo; empty removes it.</summary>
+        public string? Logo { get; set; }
     }
 
     public class UpdateSubscriptionDto
@@ -57,6 +62,7 @@ namespace POS.DTOs.Tenancy
         public int MaxShops { get; set; } = 1;
         public int MaxUsers { get; set; } = 5;
         public string MainShopName { get; set; } = "Main Branch";
+        public string? Logo { get; set; }
 
         // Optional — when provided, also creates the tenant's first admin user
         // + UserShop in the same call. Unlike /api/Auth/signup, this endpoint

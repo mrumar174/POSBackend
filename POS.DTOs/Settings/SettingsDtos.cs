@@ -5,11 +5,14 @@ namespace POS.DTOs.Settings
     {
         public int Id { get; set; }
         public string Name { get; set; } = default!;
+        public bool IsCash { get; set; }
     }
 
     public class CreatePaymentMethodDto
     {
         public string Name { get; set; } = default!;
+        /// <summary>Left out: taken from the name on create, unchanged on update.</summary>
+        public bool? IsCash { get; set; }
     }
 
     public class UpdatePaymentMethodDto : CreatePaymentMethodDto
@@ -30,6 +33,10 @@ namespace POS.DTOs.Settings
         public string? ReceiptHeader { get; set; }
         public string? ReceiptFooter { get; set; }
         public string? LogoPath { get; set; }
+        public decimal? MaxDiscountPercent { get; set; }
+
+        /// <summary>How long the activity log keeps its entries, in months.</summary>
+        public int ActivityLogMonths { get; set; } = 12;
     }
 
     public class UpdateCompanySettingsDto
@@ -43,5 +50,9 @@ namespace POS.DTOs.Settings
         public string? ReceiptHeader { get; set; }
         public string? ReceiptFooter { get; set; }
         public string? LogoPath { get; set; }
+        public decimal? MaxDiscountPercent { get; set; }
+
+        /// <summary>1 to 120 months; empty keeps the current setting.</summary>
+        public int? ActivityLogMonths { get; set; }
     }
 }

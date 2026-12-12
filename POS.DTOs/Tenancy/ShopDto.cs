@@ -17,6 +17,7 @@ namespace POS.DTOs.Tenancy
         public string? ContactNo { get; set; }
         public bool IsMainBranch { get; set; }
         public string? InvoicePrefix { get; set; }
+        public string? Logo { get; set; }
     }
     public class CreateShopDto
     {
@@ -25,6 +26,7 @@ namespace POS.DTOs.Tenancy
         public string? City { get; set; }
         public string? ContactNo { get; set; }
         public string? InvoicePrefix { get; set; }
+        public string? Logo { get; set; }
     }
 
     public class UpdateShopDto
@@ -35,6 +37,7 @@ namespace POS.DTOs.Tenancy
         public string? City { get; set; }
         public string? ContactNo { get; set; }
         public string? InvoicePrefix { get; set; }
+        public string? Logo { get; set; }
     }
 
     // ---------- User <-> Shop assignment (UserShop join table) ----------

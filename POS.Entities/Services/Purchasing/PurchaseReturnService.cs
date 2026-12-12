@@ -1,4 +1,5 @@
 ﻿using Microsoft.EntityFrameworkCore;
+using POS.Entities.Services.Catalog;
 using POS.DTOs.Common;
 using POS.DTOs.Purchasing;
 using POS.Entities.Common;
@@ -15,11 +16,15 @@ namespace POS.Entities.Services
         private readonly ICurrentUserService _currentUser;
         private readonly IPurchaseService _purchaseService; // reused for authoritative purchase/item data
 
-        public PurchaseReturnService(ApplicationDbContext db, ICurrentUserService currentUser, IPurchaseService purchaseService)
+        private readonly IShopLock _shopLock;
+
+        public PurchaseReturnService(
+            ApplicationDbContext db, ICurrentUserService currentUser, IPurchaseService purchaseService, IShopLock shopLock)
         {
             _db = db;
             _currentUser = currentUser;
             _purchaseService = purchaseService;
+            _shopLock = shopLock;
         }
 
         private IQueryable<PurchaseReturnDto> ProjectToDto() =>
@@ -45,6 +50,9 @@ namespace POS.Entities.Services
                         ProductId = d.ProductId,
                         ProductName = d.Product.Name,
                         Quantity = d.Quantity,
+                        PackId = d.PackId,
+                        PackName = d.Pack != null ? d.Pack.Name : null,
+                        PiecesPerPack = d.PiecesPerPack,
                         PurchasePrice = d.PurchasePrice,
                         Discount = d.Discount,
                         Tax = d.Tax,
@@ -98,6 +106,9 @@ namespace POS.Entities.Services
             var shopId = _currentUser.ShopId
                 ?? throw new InvalidOperationException("No shop selected for the current session.");
 
+            using var transaction = await _db.Database.BeginTransactionAsync();
+            await _shopLock.AcquireAsync(shopId);
+
             if (!await _db.Suppliers.AnyAsync(s => s.Id == dto.SupplierId))
                 throw new InvalidOperationException($"Supplier {dto.SupplierId} not found.");
 
@@ -105,10 +116,10 @@ namespace POS.Entities.Services
             // get the authoritative item list — same source of truth Purchases
             // itself uses — and validate the supplier matches and quantities
             // don't exceed what was actually purchased minus what's already returned.
+            var sizes = await PackSizes.LoadAsync(_db, dto.Items.Select(i => (i.ProductId, i.PackId)));
             if (dto.PurchaseId.HasValue)
-                await ValidateAgainstPurchaseAsync(dto.PurchaseId.Value, dto.SupplierId, dto.Items, excludingReturnId: null);
+                await ValidateAgainstPurchaseAsync(dto.PurchaseId.Value, dto.SupplierId, dto.Items, sizes, excludingReturnId: null);
 
-            using var transaction = await _db.Database.BeginTransactionAsync();
             try
             {
                 var returnNo = await GenerateNextReturnNoAsync(shopId);
@@ -133,6 +144,8 @@ namespace POS.Entities.Services
                     {
                         ProductId = item.ProductId,
                         Quantity = item.Quantity,
+                        PackId = item.PackId,
+                        PiecesPerPack = sizes.PiecesPer(item.ProductId, item.PackId),
                         PurchasePrice = item.PurchasePrice,
                         Discount = item.Discount,
                         Tax = item.Tax,
@@ -143,7 +156,7 @@ namespace POS.Entities.Services
                 _db.PurchaseReturns.Add(purchaseReturn);
                 await _db.SaveChangesAsync();
 
-                AddStockTransactions(purchaseReturn, dto.Items);
+                AddStockTransactions(purchaseReturn);
                 await _db.SaveChangesAsync();
 
                 await transaction.CommitAsync();
@@ -160,20 +173,19 @@ namespace POS.Entities.Services
 
         public async Task<PurchaseReturnDto> UpdateAsync(int id, CreatePurchaseReturnDto dto)
         {
-            var purchaseReturn = await _db.PurchaseReturns
-                .Include(r => r.PurchaseReturnDetails)
-                .FirstOrDefaultAsync(r => r.Id == id)
-                ?? throw new KeyNotFoundException($"Purchase return {id} not found.");
+            using var transaction = await _db.Database.BeginTransactionAsync();
+            var purchaseReturn = await LockAndLoadAsync(id);
 
             ValidateItems(dto.Items);
 
             if (!await _db.Suppliers.AnyAsync(s => s.Id == dto.SupplierId))
                 throw new InvalidOperationException($"Supplier {dto.SupplierId} not found.");
 
+            var sizes = await PackSizes.LoadAsync(_db, dto.Items.Select(i => (i.ProductId, i.PackId)),
+                purchaseReturn.PurchaseReturnDetails.Select(d => (d.ProductId, d.PackId, d.PiecesPerPack)));
             if (dto.PurchaseId.HasValue)
-                await ValidateAgainstPurchaseAsync(dto.PurchaseId.Value, dto.SupplierId, dto.Items, excludingReturnId: id);
+                await ValidateAgainstPurchaseAsync(dto.PurchaseId.Value, dto.SupplierId, dto.Items, sizes, excludingReturnId: id);
 
-            using var transaction = await _db.Database.BeginTransactionAsync();
             try
             {
                 var oldStockRows = await _db.StockTransactions
@@ -201,6 +213,8 @@ namespace POS.Entities.Services
                     {
                         ProductId = item.ProductId,
                         Quantity = item.Quantity,
+                        PackId = item.PackId,
+                        PiecesPerPack = sizes.PiecesPer(item.ProductId, item.PackId),
                         PurchasePrice = item.PurchasePrice,
                         Discount = item.Discount,
                         Tax = item.Tax,
@@ -210,7 +224,7 @@ namespace POS.Entities.Services
 
                 await _db.SaveChangesAsync();
 
-                AddStockTransactions(purchaseReturn, dto.Items);
+                AddStockTransactions(purchaseReturn);
                 await _db.SaveChangesAsync();
 
                 await transaction.CommitAsync();
@@ -227,12 +241,9 @@ namespace POS.Entities.Services
 
         public async Task DeleteAsync(int id)
         {
-            var purchaseReturn = await _db.PurchaseReturns
-                .Include(r => r.PurchaseReturnDetails)
-                .FirstOrDefaultAsync(r => r.Id == id)
-                ?? throw new KeyNotFoundException($"Purchase return {id} not found.");
-
             using var transaction = await _db.Database.BeginTransactionAsync();
+            var purchaseReturn = await LockAndLoadAsync(id);
+
             try
             {
                 var stockRows = await _db.StockTransactions
@@ -253,12 +264,26 @@ namespace POS.Entities.Services
             }
         }
 
+        /// <summary>Takes the shop lock first, so the return is read after any other change to it is finished.</summary>
+        private async Task<PurchaseReturn> LockAndLoadAsync(int id)
+        {
+            var shopId = await _db.PurchaseReturns.Where(r => r.Id == id).Select(r => (int?)r.ShopId).FirstOrDefaultAsync()
+                ?? throw new KeyNotFoundException($"Purchase return {id} not found.");
+            await _shopLock.AcquireAsync(shopId);
+
+            return await _db.PurchaseReturns
+                .Include(r => r.PurchaseReturnDetails)
+                .FirstOrDefaultAsync(r => r.Id == id)
+                ?? throw new KeyNotFoundException($"Purchase return {id} not found.");
+        }
+
         // Cross-checks the return against the real purchase via IPurchaseService
         // (not a raw duplicate query) — supplier must match, and quantity
         // returned (across ALL returns against this purchase, minus whatever
         // this specific return already contributed if editing) can never
         // exceed what was actually purchased for that product.
-        private async Task ValidateAgainstPurchaseAsync(int purchaseId, int supplierId, List<CreatePurchaseReturnDetailDto> items, int? excludingReturnId)
+        // Counted in pieces, so a carton can be bought and single pieces of it returned.
+        private async Task ValidateAgainstPurchaseAsync(int purchaseId, int supplierId, List<CreatePurchaseReturnDetailDto> items, PackSizes sizes, int? excludingReturnId)
         {
             var purchase = await _purchaseService.GetByIdAsync(purchaseId)
                 ?? throw new InvalidOperationException($"Purchase {purchaseId} not found.");
@@ -274,33 +299,35 @@ namespace POS.Entities.Services
 
             var alreadyReturnedByProduct = await alreadyReturnedQuery
                 .GroupBy(d => d.ProductId)
-                .Select(g => new { ProductId = g.Key, Quantity = g.Sum(x => x.Quantity) })
+                .Select(g => new { ProductId = g.Key, Quantity = g.Sum(x => x.Quantity * x.PiecesPerPack) })
                 .ToDictionaryAsync(x => x.ProductId, x => x.Quantity);
 
-            foreach (var item in items)
+            foreach (var group in items.GroupBy(i => i.ProductId))
             {
-                var originalLine = purchase.Items.FirstOrDefault(i => i.ProductId == item.ProductId)
-                    ?? throw new InvalidOperationException($"Product {item.ProductId} was not part of the original purchase.");
+                var originalLines = purchase.Items.Where(i => i.ProductId == group.Key).ToList();
+                if (originalLines.Count == 0)
+                    throw new InvalidOperationException($"Product {group.Key} was not part of the original purchase.");
 
-                var alreadyReturned = alreadyReturnedByProduct.GetValueOrDefault(item.ProductId, 0);
-                var maxReturnable = originalLine.Quantity - alreadyReturned;
+                var bought = originalLines.Sum(l => Packs.Pieces(l.Quantity, l.PiecesPerPack));
+                var maxReturnable = bought - alreadyReturnedByProduct.GetValueOrDefault(group.Key, 0);
+                var wanted = group.Sum(i => Packs.Pieces(i.Quantity, sizes.PiecesPer(i.ProductId, i.PackId)));
 
-                if (item.Quantity > maxReturnable)
+                if (wanted > maxReturnable)
                     throw new InvalidOperationException(
-                        $"Cannot return {item.Quantity} of '{originalLine.ProductName}' — only {maxReturnable} remaining returnable from this purchase.");
+                        $"Cannot return {wanted:0.###} pieces of '{originalLines[0].ProductName}': only {maxReturnable:0.###} can still be returned from this purchase.");
             }
         }
 
-        private void AddStockTransactions(PurchaseReturn purchaseReturn, List<CreatePurchaseReturnDetailDto> items)
+        private void AddStockTransactions(PurchaseReturn purchaseReturn)
         {
-            foreach (var item in items)
+            foreach (var d in purchaseReturn.PurchaseReturnDetails)
             {
                 _db.StockTransactions.Add(new StockTransaction
                 {
-                    ProductId = item.ProductId,
-                    TransactionType = StockTransactionType.PURCHASE_RETURN, // ASSUMPTION — confirm exact enum member name
+                    ProductId = d.ProductId,
+                    TransactionType = StockTransactionType.PURCHASE_RETURN,
                     QuantityIn = 0,
-                    QuantityOut = item.Quantity,
+                    QuantityOut = d.Pieces(),
                     ReferenceType = "PurchaseReturn",
                     ReferenceId = purchaseReturn.Id,
                     TransactionDate = purchaseReturn.ReturnDate,
@@ -332,24 +359,8 @@ namespace POS.Entities.Services
 
         private async Task<string> GenerateNextReturnNoAsync(int shopId)
         {
-            var prefix = "RET";
-
-            var returnNos = await _db.PurchaseReturns
-                .IgnoreQueryFilters()
-                .Where(r => r.ShopId == shopId)
-                .Select(r => r.ReturnNo)
-                .ToListAsync();
-
-            var maxNumber = 0;
-            var searchPrefix = prefix + "-";
-            foreach (var returnNo in returnNos)
-            {
-                if (returnNo.StartsWith(searchPrefix) &&
-                    int.TryParse(returnNo.AsSpan(searchPrefix.Length), out var num) && num > maxNumber)
-                    maxNumber = num;
-            }
-
-            return $"{prefix}-{(maxNumber + 1):D5}";
+            return await DocumentNumbers.NextAsync(_db, shopId, "PurchaseReturn", "RET",
+                _db.PurchaseReturns.IgnoreQueryFilters().Where(x => x.ShopId == shopId).Select(x => x.ReturnNo));
         }
     }
 }

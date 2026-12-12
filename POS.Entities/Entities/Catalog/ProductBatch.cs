@@ -5,6 +5,7 @@ namespace POS.Entities.Entities.Catalog
 {
     /// <summary>Shop-scoped: stock lives per shop, so batches do too.
     /// BatchNo / ExpiryDate are optional depending on the product's tracking flags.</summary>
+    [NotLogged]
     public class ProductBatch : ShopAuditableEntity
     {
         public int ProductId { get; set; }

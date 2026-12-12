@@ -11,11 +11,13 @@ namespace POS.Entities.Services.Finance
     {
         private readonly ApplicationDbContext _db;
         private readonly ICurrentUserService _currentUser;
+        private readonly ICashSummaryService _cash;
 
-        public RegisterSessionService(ApplicationDbContext db, ICurrentUserService currentUser)
+        public RegisterSessionService(ApplicationDbContext db, ICurrentUserService currentUser, ICashSummaryService cash)
         {
             _db = db;
             _currentUser = currentUser;
+            _cash = cash;
         }
 
         private IQueryable<RegisterSessionDto> ProjectToDto(IQueryable<RegisterSession> query) =>
@@ -66,6 +68,8 @@ namespace POS.Entities.Services.Finance
         public async Task<List<RegisterSessionDto>> GetAllAsync(DateTime? fromDate, DateTime? toDate)
         {
             var q = _db.RegisterSessions.AsNoTracking();
+            if (!_currentUser.HasPermission(ManagePermission))
+                q = q.Where(s => s.UserId == _currentUser.UserId);
             if (fromDate.HasValue)
                 q = q.Where(s => s.OpenedAt >= fromDate.Value.Date);
             if (toDate.HasValue)
@@ -97,8 +101,21 @@ namespace POS.Entities.Services.Finance
         }
 
         public async Task<RegisterSessionDto?> GetByIdAsync(int id)
-            => await ProjectToDto(_db.RegisterSessions.AsNoTracking().Where(s => s.Id == id))
+        {
+            var session = await ProjectToDto(_db.RegisterSessions.AsNoTracking().Where(s => s.Id == id))
                 .FirstOrDefaultAsync();
+
+            if (session != null) EnsureOwnShiftOrManager(session.UserId);
+            return session;
+        }
+
+        private const string ManagePermission = "Register.Manage";
+
+        private void EnsureOwnShiftOrManager(int shiftUserId)
+        {
+            if (shiftUserId != _currentUser.UserId && !_currentUser.HasPermission(ManagePermission))
+                throw new UnauthorizedAccessException("This shift belongs to another cashier.");
+        }
 
         public async Task<RegisterSessionDto> OpenAsync(OpenRegisterSessionDto dto)
         {
@@ -145,6 +162,8 @@ namespace POS.Entities.Services.Finance
             var session = await _db.RegisterSessions.FirstOrDefaultAsync(s => s.Id == sessionId)
                 ?? throw new KeyNotFoundException($"Register session {sessionId} not found.");
 
+            EnsureOwnShiftOrManager(session.UserId);
+
             if (session.Status != Common.RegisterSessionStatus.Open)
                 throw new InvalidOperationException("Cannot add cash movements to a closed shift.");
 
@@ -164,9 +183,9 @@ namespace POS.Entities.Services.Finance
             if (isOut) session.TotalCashOut += dto.Amount;
             else session.TotalCashIn += dto.Amount;
 
-            // Mirror into CashTransactions so DailyCashClosing stays accurate
+            // Keep the cash ledger complete
             var cashPmId = await _db.PaymentMethods
-                .Where(m => m.Name.ToLower().Contains("cash"))
+                .Where(m => m.IsCash)
                 .Select(m => (int?)m.Id)
                 .FirstOrDefaultAsync();
 
@@ -217,6 +236,8 @@ namespace POS.Entities.Services.Finance
                 .FirstOrDefaultAsync(s => s.Id == sessionId)
                 ?? throw new KeyNotFoundException($"Register session {sessionId} not found.");
 
+            EnsureOwnShiftOrManager(session.UserId);
+
             if (session.Status == Common.RegisterSessionStatus.Closed)
                 throw new InvalidOperationException("This shift is already closed.");
 
@@ -256,66 +277,45 @@ namespace POS.Entities.Services.Finance
                 .FirstOrDefaultAsync(s => s.Id == sessionId)
                 ?? throw new KeyNotFoundException($"Register session {sessionId} not found.");
 
+            EnsureOwnShiftOrManager(session.UserId);
+
             return await BuildZReportAsync(session, session.ClosedAt ?? DateTime.Now);
         }
 
         private async Task<ZReportDto> BuildZReportAsync(RegisterSession session, DateTime endBoundary)
         {
-            // Match sales explicitly linked to this shift, or unlinked sales created during the shift window
-            var sales = await _db.Sales
-                .AsNoTracking()
-                .Include(s => s.PaymentMethod)
-                .Include(s => s.SalePayments).ThenInclude(p => p.PaymentMethod)
-                .Where(s => s.Status == SaleStatus.Completed &&
-                            (s.RegisterSessionId == session.Id ||
-                             (s.RegisterSessionId == null && s.AddedBy == session.UserId && s.AddedOn >= session.OpenedAt && s.AddedOn <= endBoundary)))
-                .ToListAsync();
+            var sales = await CashSummaryService.ShiftSales(_db, session, endBoundary).AsNoTracking().ToListAsync();
+            var cash = await _cash.ForShiftAsync(session, endBoundary);
+            var returnsTotal = await _db.SaleReturns.Where(r => r.RegisterSessionId == session.Id).SumAsync(r => r.GrandTotal);
 
-            decimal cashSalesNet = 0;
-            var methodTotals = new Dictionary<string, (int count, decimal amount)>(StringComparer.OrdinalIgnoreCase);
+            // A closed shift keeps the figure the cashier was measured against.
+            var expectedCash = session.Status == Common.RegisterSessionStatus.Closed
+                ? session.ExpectedCash
+                : session.OpeningFloat + cash.CashIn - cash.CashOut;
 
-            foreach (var sale in sales)
-            {
-                if (sale.SalePayments.Count > 0)
+            var methodNames = await _db.PaymentMethods.IgnoreQueryFilters()
+                .Where(m => m.TenantId == _currentUser.TenantId)
+                .ToDictionaryAsync(m => m.Id, m => m.Name);
+            var breakdown = cash.PaidAtSale
+                .Select(p => new ZReportPaymentRowDto
                 {
-                    foreach (var p in sale.SalePayments)
-                    {
-                        var name = p.PaymentMethod?.Name ?? "Other";
-                        var netAmount = name.Contains("cash", StringComparison.OrdinalIgnoreCase)
-                            ? Math.Max(0, p.Amount - sale.ChangeAmount)
-                            : p.Amount;
+                    PaymentMethodName = methodNames.GetValueOrDefault(p.Key, "Other"),
+                    TransactionCount = p.Value.Count,
+                    Amount = p.Value.Amount
+                })
+                .OrderByDescending(r => r.Amount)
+                .ToList();
 
-                        if (name.Contains("cash", StringComparison.OrdinalIgnoreCase))
-                            cashSalesNet += netAmount;
-
-                        methodTotals.TryGetValue(name, out var cur);
-                        methodTotals[name] = (cur.count + 1, cur.amount + netAmount);
-                    }
-                }
-                else if (sale.PaidAmount > 0 && sale.PaymentMethod != null)
+            var totalPaid = breakdown.Sum(r => r.Amount);
+            var netSales = sales.Sum(s => s.GrandTotal);
+            var creditDue = Math.Max(0, netSales - totalPaid); // what was left unpaid when the sales were made
+            if (creditDue > 0)
+                breakdown.Add(new ZReportPaymentRowDto
                 {
-                    var name = sale.PaymentMethod.Name;
-                    var netAmount = name.Contains("cash", StringComparison.OrdinalIgnoreCase)
-                        ? Math.Max(0, sale.PaidAmount - sale.ChangeAmount)
-                        : sale.PaidAmount;
-
-                    if (name.Contains("cash", StringComparison.OrdinalIgnoreCase))
-                        cashSalesNet += netAmount;
-
-                    methodTotals.TryGetValue(name, out var cur);
-                    methodTotals[name] = (cur.count + 1, cur.amount + netAmount);
-                }
-
-                if (sale.DueAmount > 0)
-                {
-                    methodTotals.TryGetValue("Credit (Receivable)", out var cur);
-                    methodTotals["Credit (Receivable)"] = (cur.count + 1, cur.amount + sale.DueAmount);
-                }
-            }
-
-            var cashIn = session.Movements.Where(m => m.Type == Common.RegisterCashMovementType.CashIn).Sum(m => m.Amount);
-            var cashOut = session.Movements.Where(m => m.Type == Common.RegisterCashMovementType.CashOut).Sum(m => m.Amount);
-            var expectedCash = session.OpeningFloat + cashSalesNet + cashIn - cashOut;
+                    PaymentMethodName = "Credit (Receivable)",
+                    TransactionCount = sales.Count(s => s.DueAmount > 0),
+                    Amount = creditDue
+                });
 
             return new ZReportDto
             {
@@ -329,9 +329,13 @@ namespace POS.Entities.Services.Finance
                 OpenedAt = session.OpenedAt,
                 ClosedAt = session.ClosedAt,
                 OpeningFloat = session.OpeningFloat,
-                CashSalesNet = cashSalesNet,
-                TotalCashIn = cashIn,
-                TotalCashOut = cashOut,
+                CashSalesNet = cash.CashSales,
+                CustomerPayments = cash.CustomerPayments,
+                CashRefunds = cash.Refunds,
+                CashExpenses = cash.Expenses,
+                SupplierPayments = cash.SupplierPayments,
+                TotalCashIn = cash.ManualIn,
+                TotalCashOut = cash.ManualOut,
                 ExpectedCash = expectedCash,
                 CountedCash = session.CountedCash,
                 Variance = session.CountedCash.HasValue ? session.CountedCash.Value - expectedCash : null,
@@ -339,20 +343,13 @@ namespace POS.Entities.Services.Finance
                 SubTotal = sales.Sum(s => s.SubTotal),
                 TotalDiscounts = sales.Sum(s => s.Discount),
                 TotalTax = sales.Sum(s => s.Tax),
-                NetSales = sales.Sum(s => s.GrandTotal),
-                TotalPaid = sales.Sum(s => Math.Max(0, s.PaidAmount - s.ChangeAmount)),
-                TotalCreditDue = sales.Sum(s => s.DueAmount),
+                NetSales = netSales,
+                TotalReturns = returnsTotal,
+                TotalPaid = totalPaid,
+                TotalCreditDue = creditDue,
                 OpeningNotes = session.OpeningNotes,
                 ClosingNotes = session.ClosingNotes,
-                PaymentBreakdown = methodTotals
-                    .Select(kv => new ZReportPaymentRowDto
-                    {
-                        PaymentMethodName = kv.Key,
-                        TransactionCount = kv.Value.count,
-                        Amount = kv.Value.amount
-                    })
-                    .OrderByDescending(r => r.Amount)
-                    .ToList(),
+                PaymentBreakdown = breakdown,
                 Movements = session.Movements
                     .OrderByDescending(m => m.TransactionDate)
                     .Select(m => new RegisterCashMovementDto

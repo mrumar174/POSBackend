@@ -47,6 +47,8 @@ namespace POS.DTOs.Backup
 
         // Read-only information (ignored when saving)
         public string? BackupFolder { get; set; }
+        /// <summary>Second place every backup is copied to, from "Backup:CopyFolder" in the settings.</summary>
+        public string? CopyFolder { get; set; }
         public DateTime? LastAutoBackupOn { get; set; }
     }
 }

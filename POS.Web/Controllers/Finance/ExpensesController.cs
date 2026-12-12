@@ -63,6 +63,7 @@ namespace POS.Web.Controllers
         {
             try { await _service.DeleteAsync(id); return NoContent(); }
             catch (KeyNotFoundException) { return NotFound(); }
+            catch (InvalidOperationException ex) { return BadRequest(new { message = ex.Message }); }
         }
     }
 }

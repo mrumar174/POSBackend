@@ -5,6 +5,7 @@ using POS.Entities.Entities.Catalog;
 namespace POS.Entities.Purchasing
 {
     /// <summary>Shop-scoped (inherits from Purchase). Line items of a purchase invoice.</summary>
+    [NotLogged]
     public class PurchaseDetail : ShopAuditableEntity
     {
         public int PurchaseId { get; set; }
@@ -14,6 +15,13 @@ namespace POS.Entities.Purchasing
         public Product Product { get; set; } = default!;
 
         public decimal Quantity { get; set; }
+
+        /// <summary>The pack of this line, if any: Quantity and the price are then per pack.</summary>
+        public int? PackId { get; set; }
+        public ProductPack? Pack { get; set; }
+
+        /// <summary>Pieces in one unit of this line (1 without a pack), saved with it. See Packs.Pieces.</summary>
+        public decimal PiecesPerPack { get; set; } = 1;
         public decimal PurchasePrice { get; set; }
         public DiscountType DiscountType { get; set; } = DiscountType.Flat;
         public decimal DiscountValue { get; set; }

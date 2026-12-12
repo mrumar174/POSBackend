@@ -32,6 +32,9 @@ namespace POS.DTOs.Purchasing
         public int ProductId { get; set; }
         public string? ProductName { get; set; }
         public decimal Quantity { get; set; }
+        public int? PackId { get; set; }
+        public string? PackName { get; set; }
+        public decimal PiecesPerPack { get; set; } = 1;
         public decimal PurchasePrice { get; set; }
         public DiscountType DiscountType { get; set; }
         public decimal DiscountValue { get; set; }
@@ -48,6 +51,8 @@ namespace POS.DTOs.Purchasing
     {
         public int ProductId { get; set; }
         public decimal Quantity { get; set; }
+        /// <summary>Sell or buy in this pack: quantity and price are then per pack.</summary>
+        public int? PackId { get; set; }
         public decimal PurchasePrice { get; set; }
         public DiscountType DiscountType { get; set; } = DiscountType.Flat;
         public decimal DiscountValue { get; set; }
@@ -104,6 +109,9 @@ namespace POS.DTOs.Purchasing
         public int ProductId { get; set; }
         public string? ProductName { get; set; }
         public decimal Quantity { get; set; }
+        public int? PackId { get; set; }
+        public string? PackName { get; set; }
+        public decimal PiecesPerPack { get; set; } = 1;
         public decimal PurchasePrice { get; set; }
         public decimal Discount { get; set; }
         public decimal Tax { get; set; }
@@ -114,6 +122,8 @@ namespace POS.DTOs.Purchasing
     {
         public int ProductId { get; set; }
         public decimal Quantity { get; set; }
+        /// <summary>Sell or buy in this pack: quantity and price are then per pack.</summary>
+        public int? PackId { get; set; }
         public decimal PurchasePrice { get; set; }
         public decimal Discount { get; set; }
         public decimal Tax { get; set; }

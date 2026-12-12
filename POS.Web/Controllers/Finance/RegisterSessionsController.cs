@@ -2,12 +2,14 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using POS.DTOs.Finance;
 using POS.Entities.IServices.Finance;
+using POS.Web.Authorization;
 
 namespace POS.Web.Controllers.Finance
 {
     [ApiController]
     [Route("api/[controller]")]
     [Authorize]
+    [RequirePermission("Register.Use", "Register.Manage")] // the service limits Register.Use to the cashier's own shift
     public class RegisterSessionsController : ControllerBase
     {
         private readonly IRegisterSessionService _service;
@@ -32,8 +34,12 @@ namespace POS.Web.Controllers.Finance
         [ProducesResponseType(StatusCodes.Status404NotFound)]
         public async Task<ActionResult<RegisterSessionDto>> GetById(int id)
         {
-            var item = await _service.GetByIdAsync(id);
-            return item is null ? NotFound() : Ok(item);
+            try
+            {
+                var item = await _service.GetByIdAsync(id);
+                return item is null ? NotFound() : Ok(item);
+            }
+            catch (UnauthorizedAccessException ex) { return StatusCode(StatusCodes.Status403Forbidden, new { message = ex.Message }); }
         }
 
         [HttpPost("open")]
@@ -57,6 +63,7 @@ namespace POS.Web.Controllers.Finance
         {
             try { return Ok(await _service.AddMovementAsync(id, dto)); }
             catch (KeyNotFoundException) { return NotFound(); }
+            catch (UnauthorizedAccessException ex) { return StatusCode(StatusCodes.Status403Forbidden, new { message = ex.Message }); }
             catch (InvalidOperationException ex) { return BadRequest(new { message = ex.Message }); }
         }
 
@@ -68,6 +75,7 @@ namespace POS.Web.Controllers.Finance
         {
             try { return Ok(await _service.CloseAsync(id, dto)); }
             catch (KeyNotFoundException) { return NotFound(); }
+            catch (UnauthorizedAccessException ex) { return StatusCode(StatusCodes.Status403Forbidden, new { message = ex.Message }); }
             catch (InvalidOperationException ex) { return BadRequest(new { message = ex.Message }); }
         }
 
@@ -78,6 +86,7 @@ namespace POS.Web.Controllers.Finance
         {
             try { return Ok(await _service.GetZReportAsync(id)); }
             catch (KeyNotFoundException) { return NotFound(); }
+            catch (UnauthorizedAccessException ex) { return StatusCode(StatusCodes.Status403Forbidden, new { message = ex.Message }); }
         }
     }
 }

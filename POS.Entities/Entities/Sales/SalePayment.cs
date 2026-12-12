@@ -7,6 +7,7 @@ namespace POS.Entities.Sales
     /// Shop-scoped: individual tender/payment line for a sale, enabling split payments
     /// (e.g. part Cash, part Card) against a single invoice.
     /// </summary>
+    [NotLogged]
     public class SalePayment : ShopAuditableEntity
     {
         public int SaleId { get; set; }

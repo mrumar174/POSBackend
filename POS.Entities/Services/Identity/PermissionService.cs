@@ -1,6 +1,7 @@
 ﻿using AutoMapper;
 using Microsoft.EntityFrameworkCore;
 using POS.DTOs.Identity;
+using POS.Entities.Common;
 using POS.Entities.Data;
 using POS.Entities.Identity;
 using POS.Entities.IServices.Identity;
@@ -12,8 +13,11 @@ namespace POS.Entities.Services.Identity
         private readonly ApplicationDbContext _db;
         private readonly IMapper _mapper;
 
-        public PermissionService(ApplicationDbContext db, IMapper mapper)
+        private readonly ICurrentUserService _currentUser;
+
+        public PermissionService(ApplicationDbContext db, IMapper mapper, ICurrentUserService currentUser)
         {
+            _currentUser = currentUser;
             _db = db;
             _mapper = mapper;
         }
@@ -24,7 +28,7 @@ namespace POS.Entities.Services.Identity
                 .Where(p => p.IsActive)
                 .OrderBy(p => p.Module).ThenBy(p => p.Name)
                 .ToListAsync();
-            return _mapper.Map<List<PermissionDto>>(permissions);
+            return _mapper.Map<List<PermissionDto>>(VisibleToCaller(permissions));
         }
 
         public async Task<List<PermissionDto>> GetByModuleAsync(string module)
@@ -33,14 +37,22 @@ namespace POS.Entities.Services.Identity
                 .Where(p => p.IsActive && p.Module.ToLower() == module.ToLower())
                 .OrderBy(p => p.Name)
                 .ToListAsync();
-            return _mapper.Map<List<PermissionDto>>(permissions);
+            return _mapper.Map<List<PermissionDto>>(VisibleToCaller(permissions));
         }
 
         public async Task<PermissionDto?> GetByIdAsync(int id)
         {
             var permission = await _db.Permissions.FirstOrDefaultAsync(p => p.Id == id && p.IsActive);
-            return permission is null ? null : _mapper.Map<PermissionDto>(permission);
+            return permission is null || !VisibleToCaller(new[] { permission }).Any()
+                ? null
+                : _mapper.Map<PermissionDto>(permission);
         }
+
+        // Tenants never see permissions they are not allowed to assign.
+        private List<Permission> VisibleToCaller(IEnumerable<Permission> permissions) =>
+            permissions
+                .Where(p => _currentUser.IsPlatformAdmin || !PlatformPermissions.IsPlatformOnly(p.Name))
+                .ToList();
 
         public async Task<PermissionDto> CreateAsync(CreatePermissionDto dto)
         {
