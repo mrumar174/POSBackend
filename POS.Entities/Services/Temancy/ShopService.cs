@@ -65,6 +65,7 @@ namespace POS.Entities.Services.Temancy
                 City = dto.City,
                 ContactNo = dto.ContactNo,
                 InvoicePrefix = dto.InvoicePrefix,
+                Logo = LogoImage.Clean(dto.Logo),
                 IsMainBranch = currentShopCount == 0
             };
 
@@ -89,6 +90,7 @@ namespace POS.Entities.Services.Temancy
             shop.City = dto.City;
             shop.ContactNo = dto.ContactNo;
             shop.InvoicePrefix = dto.InvoicePrefix;
+            shop.Logo = LogoImage.Clean(dto.Logo);
 
             await _db.SaveChangesAsync();
             return _mapper.Map<ShopDto>(shop);
@@ -121,6 +123,8 @@ namespace POS.Entities.Services.Temancy
             if (!shopExists)
                 throw new KeyNotFoundException($"Shop {dto.ShopId} not found.");
 
+            await EnsureUserInTenantAsync(dto.UserId);
+
             var alreadyAssigned = await _db.Set<UserShop>()
                 .AnyAsync(us => us.UserId == dto.UserId && us.ShopId == dto.ShopId);
             if (alreadyAssigned)
@@ -144,8 +148,17 @@ namespace POS.Entities.Services.Temancy
             await _db.SaveChangesAsync();
         }
 
+        // UserShop has no tenant filter of its own, so check both ends before touching it.
+        private async Task EnsureUserInTenantAsync(int userId)
+        {
+            if (!await _db.Users.AnyAsync(u => u.Id == userId && u.TenantId == _currentUser.TenantId))
+                throw new KeyNotFoundException($"User {userId} not found.");
+        }
+
         public async Task UnassignUserAsync(int userId, int shopId)
         {
+            await EnsureUserInTenantAsync(userId);
+
             var link = await _db.Set<UserShop>()
                 .FirstOrDefaultAsync(us => us.UserId == userId && us.ShopId == shopId)
                 ?? throw new KeyNotFoundException("User is not assigned to this shop.");
@@ -156,6 +169,8 @@ namespace POS.Entities.Services.Temancy
 
         public async Task SetDefaultShopAsync(int userId, int shopId)
         {
+            await EnsureUserInTenantAsync(userId);
+
             var links = await _db.Set<UserShop>().Where(us => us.UserId == userId).ToListAsync();
             var target = links.FirstOrDefault(us => us.ShopId == shopId)
                 ?? throw new KeyNotFoundException("User is not assigned to this shop.");

@@ -15,11 +15,16 @@ namespace POS.Entities.Services.Finance
 
         private readonly ApplicationDbContext _db;
         private readonly ICurrentUserService _currentUser;
+        private readonly ITillPeriodService _periods;
+        private readonly IShopLock _shopLock;
 
-        public ExpenseService(ApplicationDbContext db, ICurrentUserService currentUser)
+        public ExpenseService(
+            ApplicationDbContext db, ICurrentUserService currentUser, ITillPeriodService periods, IShopLock shopLock)
         {
             _db = db;
             _currentUser = currentUser;
+            _periods = periods;
+            _shopLock = shopLock;
         }
 
         private static IQueryable<ExpenseDto> Project(IQueryable<Expense> q) =>
@@ -92,6 +97,11 @@ namespace POS.Entities.Services.Finance
             await ValidateAsync(dto);
 
             var shopId = _currentUser.ShopId ?? throw new InvalidOperationException("No shop selected.");
+            var isCash = await _periods.IsCashAsync(dto.PaymentMethodId);
+            if (isCash) await _periods.EnsureCanAddAsync(shopId, dto.ExpenseDate);
+
+            using var transaction = await _db.Database.BeginTransactionAsync();
+            await _shopLock.AcquireAsync(shopId);
 
             var expense = new Expense
             {
@@ -100,15 +110,13 @@ namespace POS.Entities.Services.Finance
                 ExpenseDate = dto.ExpenseDate,
                 Amount = dto.Amount,
                 PaymentMethodId = dto.PaymentMethodId,
+                RegisterSessionId = isCash ? await _periods.GetOpenShiftIdAsync(shopId) : null,
                 Description = string.IsNullOrWhiteSpace(dto.Description) ? null : dto.Description.Trim()
             };
 
             _db.Expenses.Add(expense);
             await _db.SaveChangesAsync();
-
-            // TODO (cash ledger): write a CashTransaction (type Expense, AmountOut = expense.Amount,
-            // ReferenceId = expense.Id, ReferenceNo = expense.ExpenseNo) inside this same unit of work
-            // once your cash service is ready. Mirror it in Update/Delete.
+            await transaction.CommitAsync();
 
             return await GetByIdAsync(expense.Id) ?? throw new InvalidOperationException("Expense created but failed to reload.");
         }
@@ -119,6 +127,10 @@ namespace POS.Entities.Services.Finance
                 ?? throw new KeyNotFoundException($"Expense {id} not found.");
 
             await ValidateAsync(dto);
+            await EnsureCanChangeAsync(expense);
+            var isCash = await _periods.IsCashAsync(dto.PaymentMethodId);
+            if (isCash) await _periods.EnsureCanAddAsync(expense.ShopId, dto.ExpenseDate);
+            expense.RegisterSessionId = isCash ? expense.RegisterSessionId ?? await _periods.GetOpenShiftIdAsync(expense.ShopId) : null;
 
             // ExpenseNo is immutable once issued.
             expense.ExpenseCategoryId = dto.ExpenseCategoryId;
@@ -136,8 +148,16 @@ namespace POS.Entities.Services.Finance
             var expense = await _db.Expenses.FirstOrDefaultAsync(e => e.Id == id)
                 ?? throw new KeyNotFoundException($"Expense {id} not found.");
 
+            await EnsureCanChangeAsync(expense);
+
             _db.Expenses.Remove(expense);
             await _db.SaveChangesAsync();
+        }
+
+        private async Task EnsureCanChangeAsync(Expense expense)
+        {
+            if (await _periods.IsCashAsync(expense.PaymentMethodId))
+                await _periods.EnsureCanChangeAsync(expense.ShopId, expense.ExpenseDate, expense.RegisterSessionId);
         }
 
         private async Task ValidateAsync(CreateExpenseDto dto)
@@ -157,20 +177,8 @@ namespace POS.Entities.Services.Finance
 
         private async Task<string> GenerateNextExpenseNoAsync(int shopId)
         {
-            var searchPrefix = NumberPrefix + "-";
-
-            var numbers = await _db.Expenses
-                .IgnoreQueryFilters()
-                .Where(e => e.ShopId == shopId && e.ExpenseNo.StartsWith(searchPrefix))
-                .Select(e => e.ExpenseNo)
-                .ToListAsync();
-
-            var max = 0;
-            foreach (var no in numbers)
-                if (int.TryParse(no.AsSpan(searchPrefix.Length), out var n) && n > max)
-                    max = n;
-
-            return $"{searchPrefix}{(max + 1):D5}";
+            return await DocumentNumbers.NextAsync(_db, shopId, "Expense", NumberPrefix,
+                _db.Expenses.IgnoreQueryFilters().Where(x => x.ShopId == shopId).Select(x => x.ExpenseNo));
         }
     }
 }

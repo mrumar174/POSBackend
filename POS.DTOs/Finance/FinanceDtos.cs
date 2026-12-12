@@ -79,7 +79,7 @@ namespace POS.DTOs.Finance
     }
 
     // OpeningBalance/TotalCashIn/TotalCashOut/ExpectedCash are computed
-    // server-side from CashTransactions for the day — the till operator only
+    // server-side from the day's cash entries — the till operator only
     // enters what they actually counted.
     public class CreateDailyCashClosingDto
     {
@@ -115,6 +115,12 @@ namespace POS.DTOs.Finance
         public decimal TotalExpenses { get; set; }
         public decimal OtherCashOut { get; set; }
         public decimal TotalCashOut { get; set; }
+        // What OtherCashIn / OtherCashOut consist of. Empty for a day that is already closed.
+        public decimal CustomerPayments { get; set; }
+        public decimal ManualCashIn { get; set; }
+        public decimal CashRefunds { get; set; }
+        public decimal SupplierPayments { get; set; }
+        public decimal ManualCashOut { get; set; }
         public decimal ClosingBalance { get; set; }
         public bool AlreadyClosed { get; set; }
         public bool CanClose { get; set; }

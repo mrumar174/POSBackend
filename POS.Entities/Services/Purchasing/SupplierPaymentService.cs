@@ -1,4 +1,5 @@
-﻿using Microsoft.EntityFrameworkCore;
+﻿using POS.Entities.IServices.Finance;
+using Microsoft.EntityFrameworkCore;
 using POS.DTOs.Common;
 using POS.DTOs.Purchasing;
 using POS.Entities.Common;
@@ -12,11 +13,16 @@ namespace POS.Entities.Services
     {
         private readonly ApplicationDbContext _db;
         private readonly ICurrentUserService _currentUser;
+        private readonly ITillPeriodService _periods;
+        private readonly IShopLock _shopLock;
 
-        public SupplierPaymentService(ApplicationDbContext db, ICurrentUserService currentUser)
+        public SupplierPaymentService(
+            ApplicationDbContext db, ICurrentUserService currentUser, ITillPeriodService periods, IShopLock shopLock)
         {
             _db = db;
             _currentUser = currentUser;
+            _periods = periods;
+            _shopLock = shopLock;
         }
 
         private IQueryable<SupplierPaymentDto> ProjectToDto() =>
@@ -136,9 +142,13 @@ namespace POS.Entities.Services
             var shopId = _currentUser.ShopId
                 ?? throw new InvalidOperationException("No shop selected for the current session.");
 
+            var isCash = await _periods.IsCashAsync(dto.PaymentMethodId);
+            if (isCash) await _periods.EnsureCanAddAsync(shopId, dto.PaymentDate);
+
             using var transaction = await _db.Database.BeginTransactionAsync();
             try
             {
+                await _shopLock.AcquireAsync(shopId);
                 var paymentNo = await GenerateNextPaymentNoAsync(shopId);
 
                 var payment = new SupplierPayment
@@ -149,6 +159,7 @@ namespace POS.Entities.Services
                     PaymentDate = dto.PaymentDate,
                     Amount = dto.Amount,
                     PaymentMethodId = dto.PaymentMethodId,
+                    RegisterSessionId = isCash ? await _periods.GetOpenShiftIdAsync(shopId) : null,
                     ReferenceNo = dto.ReferenceNo,
                     Remarks = dto.Remarks
                 };
@@ -178,6 +189,10 @@ namespace POS.Entities.Services
 
             await ValidateAsync(dto, excludingPaymentId: id);
 
+            await EnsureCanChangeAsync(payment);
+            var isCash = await _periods.IsCashAsync(dto.PaymentMethodId);
+            if (isCash) await _periods.EnsureCanAddAsync(payment.ShopId, dto.PaymentDate);
+
             using var transaction = await _db.Database.BeginTransactionAsync();
             try
             {
@@ -190,6 +205,7 @@ namespace POS.Entities.Services
                 payment.PaymentDate = dto.PaymentDate;
                 payment.Amount = dto.Amount;
                 payment.PaymentMethodId = dto.PaymentMethodId;
+                payment.RegisterSessionId = isCash ? payment.RegisterSessionId ?? await _periods.GetOpenShiftIdAsync(payment.ShopId) : null;
                 payment.ReferenceNo = dto.ReferenceNo;
                 payment.Remarks = dto.Remarks;
 
@@ -214,6 +230,7 @@ namespace POS.Entities.Services
         {
             var payment = await _db.SupplierPayments.FirstOrDefaultAsync(p => p.Id == id)
                 ?? throw new KeyNotFoundException($"Payment {id} not found.");
+            await EnsureCanChangeAsync(payment);
 
             using var transaction = await _db.Database.BeginTransactionAsync();
             try
@@ -230,6 +247,12 @@ namespace POS.Entities.Services
                 await transaction.RollbackAsync();
                 throw;
             }
+        }
+
+        private async Task EnsureCanChangeAsync(SupplierPayment payment)
+        {
+            if (await _periods.IsCashAsync(payment.PaymentMethodId))
+                await _periods.EnsureCanChangeAsync(payment.ShopId, payment.PaymentDate, payment.RegisterSessionId);
         }
 
         // delta: positive when adding/increasing a payment, negative when
@@ -281,24 +304,8 @@ namespace POS.Entities.Services
 
         private async Task<string> GenerateNextPaymentNoAsync(int shopId)
         {
-            var prefix = "PAY";
-
-            var paymentNos = await _db.SupplierPayments
-                .IgnoreQueryFilters()
-                .Where(sp => sp.ShopId == shopId)
-                .Select(sp => sp.PaymentNo)
-                .ToListAsync();
-
-            var maxNumber = 0;
-            var searchPrefix = prefix + "-";
-            foreach (var paymentNo in paymentNos)
-            {
-                if (paymentNo.StartsWith(searchPrefix) &&
-                    int.TryParse(paymentNo.AsSpan(searchPrefix.Length), out var num) && num > maxNumber)
-                    maxNumber = num;
-            }
-
-            return $"{prefix}-{(maxNumber + 1):D5}";
+            return await DocumentNumbers.NextAsync(_db, shopId, "SupplierPayment", "PAY",
+                _db.SupplierPayments.IgnoreQueryFilters().Where(x => x.ShopId == shopId).Select(x => x.PaymentNo));
         }
     }
 }

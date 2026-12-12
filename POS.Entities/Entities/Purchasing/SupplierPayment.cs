@@ -1,3 +1,4 @@
+using POS.Entities.Finance;
 using POS.Entities.Common;
 using POS.Entities.Settings;
 
@@ -20,6 +21,8 @@ namespace POS.Entities.Purchasing
         public int PaymentMethodId { get; set; }
         public PaymentMethod PaymentMethod { get; set; } = default!;
 
+        public int? RegisterSessionId { get; set; }
+        public RegisterSession? RegisterSession { get; set; }
         public string? ReferenceNo { get; set; }
         public string? Remarks { get; set; }
     }

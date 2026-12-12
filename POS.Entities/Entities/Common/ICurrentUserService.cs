@@ -18,5 +18,8 @@ namespace POS.Entities.Common
 
         /// <summary>True for a platform-level super admin (you, the SaaS owner) who can cross tenant boundaries for support/reporting.</summary>
         bool IsPlatformAdmin { get; }
+
+        /// <summary>True when the caller's token carries this exact permission, e.g. "Reports.Profit".</summary>
+        bool HasPermission(string permission);
     }
 }

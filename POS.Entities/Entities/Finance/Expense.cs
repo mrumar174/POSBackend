@@ -17,6 +17,8 @@ namespace POS.Entities.Finance
         public int PaymentMethodId { get; set; }
         public PaymentMethod PaymentMethod { get; set; } = default!;
 
+        public int? RegisterSessionId { get; set; }
+        public RegisterSession? RegisterSession { get; set; }
         public string? Description { get; set; }
     }
 }

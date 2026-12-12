@@ -2,6 +2,7 @@
 using Microsoft.AspNetCore.Mvc;
 using POS.DTOs.Tenancy;
 using POS.Entities.IServices.Tenancy;
+using POS.Web.Authorization;
 
 namespace POS.Web.Controllers.Tenancy
 {
@@ -28,6 +29,7 @@ namespace POS.Web.Controllers.Tenancy
             return shop is null ? NotFound() : Ok(shop);
         }
 
+        [RequirePermission("Shops.Manage")]
         [HttpPost]
         public async Task<ActionResult<ShopDto>> Create(CreateShopDto dto)
         {
@@ -42,6 +44,7 @@ namespace POS.Web.Controllers.Tenancy
             }
         }
 
+        [RequirePermission("Shops.Manage")]
         [HttpPut("{id:int}")]
         public async Task<ActionResult<ShopDto>> Update(int id, UpdateShopDto dto)
         {
@@ -61,6 +64,7 @@ namespace POS.Web.Controllers.Tenancy
             }
         }
 
+        [RequirePermission("Shops.Manage")]
         [HttpDelete("{id:int}")]
         public async Task<IActionResult> Delete(int id)
         {
@@ -81,6 +85,7 @@ namespace POS.Web.Controllers.Tenancy
 
         // ---------- User <-> Shop assignment ----------
 
+        [RequirePermission("Shops.Manage")]
         [HttpPost("assign-user")]
         public async Task<IActionResult> AssignUser(AssignUserToShopDto dto)
         {
@@ -99,6 +104,7 @@ namespace POS.Web.Controllers.Tenancy
             }
         }
 
+        [RequirePermission("Shops.Manage")]
         [HttpDelete("{shopId:int}/users/{userId:int}")]
         public async Task<IActionResult> UnassignUser(int shopId, int userId)
         {
@@ -113,6 +119,7 @@ namespace POS.Web.Controllers.Tenancy
             }
         }
 
+        [RequirePermission("Shops.Manage")]
         [HttpPatch("{shopId:int}/users/{userId:int}/set-default")]
         public async Task<IActionResult> SetDefault(int shopId, int userId)
         {

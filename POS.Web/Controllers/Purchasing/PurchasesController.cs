@@ -1,4 +1,5 @@
-﻿using Microsoft.AspNetCore.Authorization;
+﻿using POS.DTOs.Common;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using POS.DTOs.Purchasing;
 using POS.Entities.IServices;
@@ -18,10 +19,13 @@ namespace POS.Web.Controllers
             _purchaseService = purchaseService;
         }
 
-        [HttpGet]
-        [ProducesResponseType(typeof(List<PurchaseDto>), StatusCodes.Status200OK)]
-        public async Task<ActionResult<List<PurchaseDto>>> GetAll() => Ok(await _purchaseService.GetAllAsync());
+        [RequirePermission("Purchases.View")]
+        [HttpGet("search")]
+        [ProducesResponseType(typeof(PagedResultDto<PurchaseDto>), StatusCodes.Status200OK)]
+        public async Task<ActionResult<PagedResultDto<PurchaseDto>>> Search([FromQuery] DocumentQueryDto query)
+            => Ok(await _purchaseService.SearchAsync(query));
 
+        [RequirePermission("Purchases.View")]
         [HttpGet("{id:int}")]
         [ProducesResponseType(typeof(PurchaseDto), StatusCodes.Status200OK)]
         [ProducesResponseType(StatusCodes.Status404NotFound)]

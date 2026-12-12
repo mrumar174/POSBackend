@@ -1,10 +1,11 @@
-﻿using POS.DTOs.Purchasing;
+﻿using POS.DTOs.Common;
+using POS.DTOs.Purchasing;
 
 namespace POS.Entities.IServices
 {
     public interface IPurchaseService
     {
-        Task<List<PurchaseDto>> GetAllAsync();
+        Task<PagedResultDto<PurchaseDto>> SearchAsync(DocumentQueryDto query);
         Task<PurchaseDto?> GetByIdAsync(int id);
         Task<PurchaseDto> CreateAsync(CreatePurchaseDto dto);
         Task<PurchaseDto> UpdateAsync(int id, CreatePurchaseDto dto);

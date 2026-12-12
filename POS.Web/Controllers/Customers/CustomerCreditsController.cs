@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using POS.Web.Authorization;
 using POS.DTOs.Common;
 using POS.DTOs.Customers;
 using POS.Entities.Common;
@@ -24,27 +25,8 @@ namespace POS.Web.Controllers
 
         [HttpGet("search")]
         [ProducesResponseType(typeof(PagedResultDto<CustomerCreditDto>), StatusCodes.Status200OK)]
-        public async Task<ActionResult<PagedResultDto<CustomerCreditDto>>> Search(
-            [FromQuery] int? customerId,
-            [FromQuery] CustomerCreditType? type,
-            [FromQuery] string? creditNo,
-            [FromQuery] DateTime? fromDate,
-            [FromQuery] DateTime? toDate,
-            [FromQuery] int page = 1,
-            [FromQuery] int pageSize = 20)
-        {
-            var result = await _creditService.SearchAsync(new CustomerCreditQueryDto
-            {
-                CustomerId = customerId,
-                Type = type,
-                CreditNo = creditNo,
-                FromDate = fromDate,
-                ToDate = toDate,
-                Page = page,
-                PageSize = pageSize
-            });
-            return Ok(result);
-        }
+        public async Task<ActionResult<PagedResultDto<CustomerCreditDto>>> Search([FromQuery] CustomerCreditQueryDto query)
+            => Ok(await _creditService.SearchAsync(query));
 
         [HttpGet("unpaid-sales")]
         [ProducesResponseType(typeof(List<CustomerUnpaidSaleDto>), StatusCodes.Status200OK)]
@@ -65,6 +47,7 @@ namespace POS.Web.Controllers
             return credit is null ? NotFound() : Ok(credit);
         }
 
+        [RequirePermission("CustomerCredits.Create")]
         [HttpPost]
         [ProducesResponseType(typeof(CustomerCreditDto), StatusCodes.Status201Created)]
         [ProducesResponseType(StatusCodes.Status400BadRequest)]
@@ -79,6 +62,7 @@ namespace POS.Web.Controllers
             catch (KeyNotFoundException ex) { return NotFound(new { message = ex.Message }); }
         }
 
+        [RequirePermission("CustomerCredits.Delete")]
         [HttpDelete("{id:int}")]
         [ProducesResponseType(StatusCodes.Status204NoContent)]
         [ProducesResponseType(StatusCodes.Status400BadRequest)]

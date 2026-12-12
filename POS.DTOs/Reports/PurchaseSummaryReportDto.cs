@@ -131,6 +131,7 @@ namespace POS.DTOs.Reports
         public decimal TotalGrossSales { get; set; }
         public decimal TotalDiscount { get; set; }
         public decimal TotalTax { get; set; }
+        public decimal TotalReturns { get; set; }   // already subtracted from the other totals
         public decimal TotalNetSales { get; set; }
         public decimal TotalCollected { get; set; }
         public decimal AverageInvoiceValue { get; set; }

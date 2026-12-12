@@ -68,6 +68,7 @@ namespace POS.DTOs.Catalog
         public int Id { get; set; }
         public string ProductCode { get; set; } = default!;
         public string Name { get; set; } = default!;
+        public List<ProductPackDto> Packs { get; set; } = new();
         public int CategoryId { get; set; }
         public string? CategoryName { get; set; }
         public int? BrandId { get; set; }
@@ -89,6 +90,8 @@ namespace POS.DTOs.Catalog
     {
         public string ProductCode { get; set; } = default!;
         public string Name { get; set; } = default!;
+        /// <summary>All packs of the product; on an update missing ones are removed. Null leaves them as they are.</summary>
+        public List<ProductPackDto>? Packs { get; set; }
         public int CategoryId { get; set; }
         public int? BrandId { get; set; }
         public int UnitId { get; set; }
@@ -175,4 +178,13 @@ namespace POS.DTOs.Catalog
         NoExpiry = 3 
     }
 
+    /// <summary>A pack of a product, such as a carton of 24. Id 0 for a new one.</summary>
+    public class ProductPackDto
+    {
+        public int Id { get; set; }
+        public string Name { get; set; } = default!;
+        public decimal PiecesPerPack { get; set; }
+        public string? Barcode { get; set; }
+        public decimal? SalePrice { get; set; }
+    }
 }

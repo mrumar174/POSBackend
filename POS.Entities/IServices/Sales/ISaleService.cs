@@ -1,4 +1,5 @@
-﻿using POS.DTOs.Sales;
+﻿using POS.DTOs.Common;
+using POS.DTOs.Sales;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -9,7 +10,7 @@ namespace POS.Entities.IServices.Sales
 {
     public interface ISaleService
     {
-        Task<List<SaleDto>> GetAllAsync();
+        Task<PagedResultDto<SaleDto>> SearchAsync(DocumentQueryDto query);
         Task<List<SaleDto>> GetHeldAsync();
         Task<SaleDto?> GetByIdAsync(int id);
         Task<SaleDto> CreateAsync(CreateSaleDto dto);

@@ -52,6 +52,8 @@ namespace POS.Entities.Services.Identity
             if (nameTaken)
                 throw new InvalidOperationException($"Role '{dto.Name}' already exists.");
 
+            await EnsureCanGrantAsync(dto.PermissionIds);
+
             var role = _mapper.Map<Role>(dto);
             role.TenantId = _currentUser.TenantId;
 
@@ -79,6 +81,9 @@ namespace POS.Entities.Services.Identity
             if (nameTaken)
                 throw new InvalidOperationException($"Role '{dto.Name}' already exists.");
 
+            EnsureCanEdit(role);
+            await EnsureCanGrantAsync(dto.PermissionIds);
+
             role.Name = dto.Name;
             role.Description = dto.Description;
 
@@ -96,11 +101,32 @@ namespace POS.Entities.Services.Identity
                 ?? throw new InvalidOperationException("Role was updated but could not be reloaded.");
         }
 
+        // Platform permissions reach every tenant's data, so only a platform admin may hand them out.
+        private async Task EnsureCanGrantAsync(List<int> permissionIds)
+        {
+            var ids = permissionIds.Distinct().ToList();
+            var names = await _db.Permissions.Where(p => ids.Contains(p.Id)).Select(p => p.Name).ToListAsync();
+
+            if (names.Count != ids.Count)
+                throw new InvalidOperationException("One or more of the selected permissions do not exist.");
+
+            if (!_currentUser.IsPlatformAdmin && names.Any(PlatformPermissions.IsPlatformOnly))
+                throw new InvalidOperationException("Only the platform administrator can assign these permissions.");
+        }
+
+        private void EnsureCanEdit(Role role)
+        {
+            if (!_currentUser.IsPlatformAdmin &&
+                role.RolePermissions.Any(rp => PlatformPermissions.IsPlatformOnly(rp.Permission?.Name)))
+                throw new InvalidOperationException("Only the platform administrator can change this role.");
+        }
+
         public async Task DeleteAsync(int id)
         {
-            var role = await _db.Roles
-                .FirstOrDefaultAsync(r => r.Id == id && r.TenantId == _currentUser.TenantId)
+            var role = await TenantRoles().FirstOrDefaultAsync(r => r.Id == id)
                 ?? throw new KeyNotFoundException($"Role {id} not found.");
+
+            EnsureCanEdit(role);
 
             var inUse = await _db.Set<UserRole>().AnyAsync(ur => ur.RoleId == id);
             if (inUse)

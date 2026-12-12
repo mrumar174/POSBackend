@@ -17,7 +17,7 @@ namespace POS.Entities.Data.Migrations
         {
 #pragma warning disable 612, 618
             modelBuilder
-                .HasAnnotation("ProductVersion", "9.0.0")
+                .HasAnnotation("ProductVersion", "10.0.12")
                 .HasAnnotation("Relational:MaxIdentifierLength", 128);
 
             SqlServerModelBuilderExtensions.UseIdentityColumns(modelBuilder);
@@ -253,6 +253,67 @@ namespace POS.Entities.Data.Migrations
                     b.ToTable("ProductBarcodes");
                 });
 
+            modelBuilder.Entity("POS.Entities.Catalog.ProductPack", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<int?>("AddedBy")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime>("AddedOn")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("Barcode")
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)");
+
+                    b.Property<int?>("DeletedBy")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime?>("DeletedOn")
+                        .HasColumnType("datetime2");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("bit");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)");
+
+                    b.Property<decimal>("PiecesPerPack")
+                        .HasColumnType("decimal(18,3)");
+
+                    b.Property<int>("ProductId")
+                        .HasColumnType("int");
+
+                    b.Property<decimal?>("SalePrice")
+                        .HasColumnType("decimal(18,2)");
+
+                    b.Property<int>("TenantId")
+                        .HasColumnType("int");
+
+                    b.Property<int?>("UpdatedBy")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime?>("UpdatedOn")
+                        .HasColumnType("datetime2");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ProductId");
+
+                    b.HasIndex("TenantId", "Barcode")
+                        .IsUnique()
+                        .HasFilter("[Barcode] IS NOT NULL AND [DeletedOn] IS NULL");
+
+                    b.ToTable("ProductPacks");
+                });
+
             modelBuilder.Entity("POS.Entities.Catalog.Unit", b =>
                 {
                     b.Property<int>("Id")
@@ -302,6 +363,239 @@ namespace POS.Entities.Data.Migrations
                         .IsUnique();
 
                     b.ToTable("Units");
+                });
+
+            modelBuilder.Entity("POS.Entities.Common.ActivityLog", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("Id"));
+
+                    b.Property<string>("Action")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("nvarchar(40)");
+
+                    b.Property<string>("After")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("Before")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("Entity")
+                        .HasMaxLength(60)
+                        .HasColumnType("nvarchar(60)");
+
+                    b.Property<string>("Record")
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.Property<string>("RecordId")
+                        .HasMaxLength(40)
+                        .HasColumnType("nvarchar(40)");
+
+                    b.Property<int?>("ShopId")
+                        .HasColumnType("int");
+
+                    b.Property<string>("Summary")
+                        .HasMaxLength(500)
+                        .HasColumnType("nvarchar(500)");
+
+                    b.Property<int>("TenantId")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime>("Time")
+                        .HasColumnType("datetime2");
+
+                    b.Property<int?>("UserId")
+                        .HasColumnType("int");
+
+                    b.Property<string>("UserName")
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("TenantId", "Time");
+
+                    b.HasIndex("TenantId", "Action", "Time");
+
+                    b.HasIndex("TenantId", "UserId", "Time");
+
+                    b.ToTable("ActivityLogs");
+                });
+
+            modelBuilder.Entity("POS.Entities.Common.DocumentNumber", b =>
+                {
+                    b.Property<int>("ShopId")
+                        .HasColumnType("int");
+
+                    b.Property<string>("DocumentType")
+                        .HasMaxLength(30)
+                        .HasColumnType("nvarchar(30)");
+
+                    b.Property<string>("Prefix")
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)");
+
+                    b.Property<int>("LastNumber")
+                        .HasColumnType("int");
+
+                    b.HasKey("ShopId", "DocumentType", "Prefix");
+
+                    b.ToTable("DocumentNumbers");
+                });
+
+            modelBuilder.Entity("POS.Entities.Customers.Customer", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<int?>("AddedBy")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime>("AddedOn")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("Address")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("ContactPerson")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<decimal>("CreditLimit")
+                        .HasColumnType("decimal(18,2)");
+
+                    b.Property<int?>("DeletedBy")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime?>("DeletedOn")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("Email")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("bit");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(450)");
+
+                    b.Property<decimal>("OpeningBalance")
+                        .HasColumnType("decimal(18,2)");
+
+                    b.Property<string>("Phone")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<int>("TenantId")
+                        .HasColumnType("int");
+
+                    b.Property<int?>("UpdatedBy")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime?>("UpdatedOn")
+                        .HasColumnType("datetime2");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("TenantId", "Name");
+
+                    b.ToTable("Customers");
+                });
+
+            modelBuilder.Entity("POS.Entities.Customers.CustomerCredit", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<int?>("AddedBy")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime>("AddedOn")
+                        .HasColumnType("datetime2");
+
+                    b.Property<decimal>("Amount")
+                        .HasColumnType("decimal(18,2)");
+
+                    b.Property<string>("CreditNo")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(450)");
+
+                    b.Property<int>("CustomerId")
+                        .HasColumnType("int");
+
+                    b.Property<int?>("DeletedBy")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime?>("DeletedOn")
+                        .HasColumnType("datetime2");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("bit");
+
+                    b.Property<int?>("PaymentMethodId")
+                        .HasColumnType("int");
+
+                    b.Property<string>("ReferenceNo")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<int?>("RegisterSessionId")
+                        .HasColumnType("int");
+
+                    b.Property<string>("Remarks")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<int?>("SaleId")
+                        .HasColumnType("int");
+
+                    b.Property<int?>("SaleReturnId")
+                        .HasColumnType("int");
+
+                    b.Property<int>("ShopId")
+                        .HasColumnType("int");
+
+                    b.Property<int>("TenantId")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime>("TransactionDate")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("Type")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)");
+
+                    b.Property<int?>("UpdatedBy")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime?>("UpdatedOn")
+                        .HasColumnType("datetime2");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CustomerId");
+
+                    b.HasIndex("PaymentMethodId");
+
+                    b.HasIndex("RegisterSessionId");
+
+                    b.HasIndex("SaleId");
+
+                    b.HasIndex("SaleReturnId");
+
+                    b.HasIndex("ShopId", "CreditNo")
+                        .IsUnique();
+
+                    b.ToTable("CustomerCredits");
                 });
 
             modelBuilder.Entity("POS.Entities.Entities.Catalog.ProductBatch", b =>
@@ -558,6 +852,9 @@ namespace POS.Entities.Data.Migrations
                     b.Property<int>("PaymentMethodId")
                         .HasColumnType("int");
 
+                    b.Property<int?>("RegisterSessionId")
+                        .HasColumnType("int");
+
                     b.Property<int>("ShopId")
                         .HasColumnType("int");
 
@@ -575,6 +872,8 @@ namespace POS.Entities.Data.Migrations
                     b.HasIndex("ExpenseCategoryId");
 
                     b.HasIndex("PaymentMethodId");
+
+                    b.HasIndex("RegisterSessionId");
 
                     b.HasIndex("ShopId", "ExpenseNo")
                         .IsUnique();
@@ -627,6 +926,177 @@ namespace POS.Entities.Data.Migrations
                         .IsUnique();
 
                     b.ToTable("ExpenseCategories");
+                });
+
+            modelBuilder.Entity("POS.Entities.Finance.RegisterCashMovement", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<int?>("AddedBy")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime>("AddedOn")
+                        .HasColumnType("datetime2");
+
+                    b.Property<decimal>("Amount")
+                        .HasColumnType("decimal(18,2)");
+
+                    b.Property<int?>("DeletedBy")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime?>("DeletedOn")
+                        .HasColumnType("datetime2");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("bit");
+
+                    b.Property<int?>("PerformedByUserId")
+                        .HasColumnType("int");
+
+                    b.Property<string>("Reason")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<int>("RegisterSessionId")
+                        .HasColumnType("int");
+
+                    b.Property<int>("ShopId")
+                        .HasColumnType("int");
+
+                    b.Property<int>("TenantId")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime>("TransactionDate")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("Type")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)");
+
+                    b.Property<int?>("UpdatedBy")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime?>("UpdatedOn")
+                        .HasColumnType("datetime2");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("PerformedByUserId");
+
+                    b.HasIndex("RegisterSessionId");
+
+                    b.ToTable("RegisterCashMovements");
+                });
+
+            modelBuilder.Entity("POS.Entities.Finance.RegisterSession", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<int?>("AddedBy")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime>("AddedOn")
+                        .HasColumnType("datetime2");
+
+                    b.Property<DateTime?>("ClosedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<int?>("ClosedByUserId")
+                        .HasColumnType("int");
+
+                    b.Property<string>("ClosingNotes")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<decimal?>("CountedCash")
+                        .HasColumnType("decimal(18,2)");
+
+                    b.Property<int?>("DeletedBy")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime?>("DeletedOn")
+                        .HasColumnType("datetime2");
+
+                    b.Property<decimal>("ExpectedCash")
+                        .HasColumnType("decimal(18,2)");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("bit");
+
+                    b.Property<DateTime>("OpenedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<decimal>("OpeningFloat")
+                        .HasColumnType("decimal(18,2)");
+
+                    b.Property<string>("OpeningNotes")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("RegisterName")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("SessionNo")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(450)");
+
+                    b.Property<int>("ShopId")
+                        .HasColumnType("int");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)");
+
+                    b.Property<int>("TenantId")
+                        .HasColumnType("int");
+
+                    b.Property<decimal>("TotalCashIn")
+                        .HasColumnType("decimal(18,2)");
+
+                    b.Property<decimal>("TotalCashOut")
+                        .HasColumnType("decimal(18,2)");
+
+                    b.Property<decimal>("TotalDiscounts")
+                        .HasColumnType("decimal(18,2)");
+
+                    b.Property<decimal>("TotalGrossSales")
+                        .HasColumnType("decimal(18,2)");
+
+                    b.Property<int>("TotalSalesCount")
+                        .HasColumnType("int");
+
+                    b.Property<decimal>("TotalTax")
+                        .HasColumnType("decimal(18,2)");
+
+                    b.Property<int?>("UpdatedBy")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime?>("UpdatedOn")
+                        .HasColumnType("datetime2");
+
+                    b.Property<int>("UserId")
+                        .HasColumnType("int");
+
+                    b.Property<decimal?>("Variance")
+                        .HasColumnType("decimal(18,2)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("UserId");
+
+                    b.HasIndex("ShopId", "SessionNo")
+                        .IsUnique();
+
+                    b.ToTable("RegisterSessions");
                 });
 
             modelBuilder.Entity("POS.Entities.Identity.Permission", b =>
@@ -1020,6 +1490,8 @@ namespace POS.Entities.Data.Migrations
                     b.HasIndex("ShopId", "InvoiceNo")
                         .IsUnique();
 
+                    b.HasIndex("ShopId", "PurchaseDate");
+
                     b.ToTable("Purchases");
                 });
 
@@ -1060,6 +1532,12 @@ namespace POS.Entities.Data.Migrations
                     b.Property<bool>("IsActive")
                         .HasColumnType("bit");
 
+                    b.Property<int?>("PackId")
+                        .HasColumnType("int");
+
+                    b.Property<decimal>("PiecesPerPack")
+                        .HasColumnType("decimal(18,3)");
+
                     b.Property<int>("ProductId")
                         .HasColumnType("int");
 
@@ -1093,6 +1571,8 @@ namespace POS.Entities.Data.Migrations
                     b.HasKey("Id");
 
                     b.HasIndex("BatchId");
+
+                    b.HasIndex("PackId");
 
                     b.HasIndex("ProductId");
 
@@ -1202,6 +1682,12 @@ namespace POS.Entities.Data.Migrations
                     b.Property<bool>("IsActive")
                         .HasColumnType("bit");
 
+                    b.Property<int?>("PackId")
+                        .HasColumnType("int");
+
+                    b.Property<decimal>("PiecesPerPack")
+                        .HasColumnType("decimal(18,3)");
+
                     b.Property<int>("ProductId")
                         .HasColumnType("int");
 
@@ -1233,6 +1719,8 @@ namespace POS.Entities.Data.Migrations
                         .HasColumnType("datetime2");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("PackId");
 
                     b.HasIndex("ProductId");
 
@@ -1336,6 +1824,9 @@ namespace POS.Entities.Data.Migrations
                     b.Property<string>("ReferenceNo")
                         .HasColumnType("nvarchar(max)");
 
+                    b.Property<int?>("RegisterSessionId")
+                        .HasColumnType("int");
+
                     b.Property<string>("Remarks")
                         .HasColumnType("nvarchar(max)");
 
@@ -1359,6 +1850,8 @@ namespace POS.Entities.Data.Migrations
                     b.HasIndex("PaymentMethodId");
 
                     b.HasIndex("PurchaseId");
+
+                    b.HasIndex("RegisterSessionId");
 
                     b.HasIndex("SupplierId");
 
@@ -1385,6 +1878,9 @@ namespace POS.Entities.Data.Migrations
                     b.Property<decimal>("ChangeAmount")
                         .HasColumnType("decimal(18,2)");
 
+                    b.Property<int?>("CustomerId")
+                        .HasColumnType("int");
+
                     b.Property<string>("CustomerName")
                         .HasColumnType("nvarchar(max)");
 
@@ -1409,6 +1905,9 @@ namespace POS.Entities.Data.Migrations
                     b.Property<decimal>("GrandTotal")
                         .HasColumnType("decimal(18,2)");
 
+                    b.Property<string>("HoldReference")
+                        .HasColumnType("nvarchar(max)");
+
                     b.Property<string>("InvoiceNo")
                         .IsRequired()
                         .HasColumnType("nvarchar(450)");
@@ -1422,14 +1921,25 @@ namespace POS.Entities.Data.Migrations
                     b.Property<int?>("PaymentMethodId")
                         .HasColumnType("int");
 
+                    b.Property<int?>("RegisterSessionId")
+                        .HasColumnType("int");
+
                     b.Property<string>("Remarks")
                         .HasColumnType("nvarchar(max)");
+
+                    b.Property<Guid?>("RequestId")
+                        .HasColumnType("uniqueidentifier");
 
                     b.Property<DateTime>("SaleDate")
                         .HasColumnType("datetime2");
 
                     b.Property<int>("ShopId")
                         .HasColumnType("int");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)");
 
                     b.Property<decimal>("SubTotal")
                         .HasColumnType("decimal(18,2)");
@@ -1448,10 +1958,20 @@ namespace POS.Entities.Data.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("CustomerId");
+
                     b.HasIndex("PaymentMethodId");
+
+                    b.HasIndex("RegisterSessionId");
 
                     b.HasIndex("ShopId", "InvoiceNo")
                         .IsUnique();
+
+                    b.HasIndex("ShopId", "RequestId")
+                        .IsUnique()
+                        .HasFilter("[RequestId] IS NOT NULL");
+
+                    b.HasIndex("ShopId", "SaleDate");
 
                     b.ToTable("Sales");
                 });
@@ -1491,6 +2011,12 @@ namespace POS.Entities.Data.Migrations
                     b.Property<bool>("IsActive")
                         .HasColumnType("bit");
 
+                    b.Property<int?>("PackId")
+                        .HasColumnType("int");
+
+                    b.Property<decimal>("PiecesPerPack")
+                        .HasColumnType("decimal(18,3)");
+
                     b.Property<int>("ProductId")
                         .HasColumnType("int");
 
@@ -1515,6 +2041,9 @@ namespace POS.Entities.Data.Migrations
                     b.Property<decimal>("Total")
                         .HasColumnType("decimal(18,2)");
 
+                    b.Property<decimal>("UnitCost")
+                        .HasColumnType("decimal(18,4)");
+
                     b.Property<int?>("UpdatedBy")
                         .HasColumnType("int");
 
@@ -1525,11 +2054,69 @@ namespace POS.Entities.Data.Migrations
 
                     b.HasIndex("BatchId");
 
+                    b.HasIndex("PackId");
+
                     b.HasIndex("ProductId");
 
                     b.HasIndex("SaleId");
 
                     b.ToTable("SaleDetails");
+                });
+
+            modelBuilder.Entity("POS.Entities.Sales.SalePayment", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<int?>("AddedBy")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime>("AddedOn")
+                        .HasColumnType("datetime2");
+
+                    b.Property<decimal>("Amount")
+                        .HasColumnType("decimal(18,2)");
+
+                    b.Property<int?>("DeletedBy")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime?>("DeletedOn")
+                        .HasColumnType("datetime2");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("bit");
+
+                    b.Property<int>("PaymentMethodId")
+                        .HasColumnType("int");
+
+                    b.Property<string>("ReferenceNo")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<int>("SaleId")
+                        .HasColumnType("int");
+
+                    b.Property<int>("ShopId")
+                        .HasColumnType("int");
+
+                    b.Property<int>("TenantId")
+                        .HasColumnType("int");
+
+                    b.Property<int?>("UpdatedBy")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime?>("UpdatedOn")
+                        .HasColumnType("datetime2");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("PaymentMethodId");
+
+                    b.HasIndex("SaleId");
+
+                    b.ToTable("SalePayments");
                 });
 
             modelBuilder.Entity("POS.Entities.Sales.SaleReturn", b =>
@@ -1546,6 +2133,9 @@ namespace POS.Entities.Data.Migrations
                     b.Property<DateTime>("AddedOn")
                         .HasColumnType("datetime2");
 
+                    b.Property<decimal>("BalanceReduced")
+                        .HasColumnType("decimal(18,2)");
+
                     b.Property<int?>("DeletedBy")
                         .HasColumnType("int");
 
@@ -1555,11 +2145,23 @@ namespace POS.Entities.Data.Migrations
                     b.Property<decimal>("Discount")
                         .HasColumnType("decimal(18,2)");
 
+                    b.Property<decimal>("DueReduced")
+                        .HasColumnType("decimal(18,2)");
+
                     b.Property<decimal>("GrandTotal")
                         .HasColumnType("decimal(18,2)");
 
                     b.Property<bool>("IsActive")
                         .HasColumnType("bit");
+
+                    b.Property<decimal>("RefundAmount")
+                        .HasColumnType("decimal(18,2)");
+
+                    b.Property<int?>("RefundMethodId")
+                        .HasColumnType("int");
+
+                    b.Property<int?>("RegisterSessionId")
+                        .HasColumnType("int");
 
                     b.Property<string>("Remarks")
                         .HasColumnType("nvarchar(max)");
@@ -1594,7 +2196,13 @@ namespace POS.Entities.Data.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("RefundMethodId");
+
+                    b.HasIndex("RegisterSessionId");
+
                     b.HasIndex("SaleId");
+
+                    b.HasIndex("ShopId", "ReturnDate");
 
                     b.HasIndex("ShopId", "ReturnNo")
                         .IsUnique();
@@ -1616,6 +2224,9 @@ namespace POS.Entities.Data.Migrations
                     b.Property<DateTime>("AddedOn")
                         .HasColumnType("datetime2");
 
+                    b.Property<int?>("BatchId")
+                        .HasColumnType("int");
+
                     b.Property<int?>("DeletedBy")
                         .HasColumnType("int");
 
@@ -1628,11 +2239,23 @@ namespace POS.Entities.Data.Migrations
                     b.Property<bool>("IsActive")
                         .HasColumnType("bit");
 
+                    b.Property<bool>("IsDamaged")
+                        .HasColumnType("bit");
+
+                    b.Property<int?>("PackId")
+                        .HasColumnType("int");
+
+                    b.Property<decimal>("PiecesPerPack")
+                        .HasColumnType("decimal(18,3)");
+
                     b.Property<int>("ProductId")
                         .HasColumnType("int");
 
                     b.Property<decimal>("Quantity")
                         .HasColumnType("decimal(18,3)");
+
+                    b.Property<int?>("SaleDetailId")
+                        .HasColumnType("int");
 
                     b.Property<decimal>("SalePrice")
                         .HasColumnType("decimal(18,2)");
@@ -1652,6 +2275,9 @@ namespace POS.Entities.Data.Migrations
                     b.Property<decimal>("Total")
                         .HasColumnType("decimal(18,2)");
 
+                    b.Property<decimal>("UnitCost")
+                        .HasColumnType("decimal(18,4)");
+
                     b.Property<int?>("UpdatedBy")
                         .HasColumnType("int");
 
@@ -1660,7 +2286,13 @@ namespace POS.Entities.Data.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("BatchId");
+
+                    b.HasIndex("PackId");
+
                     b.HasIndex("ProductId");
+
+                    b.HasIndex("SaleDetailId");
 
                     b.HasIndex("SaleReturnId");
 
@@ -1674,6 +2306,9 @@ namespace POS.Entities.Data.Migrations
                         .HasColumnType("int");
 
                     SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<int>("ActivityLogMonths")
+                        .HasColumnType("int");
 
                     b.Property<int?>("AddedBy")
                         .HasColumnType("int");
@@ -1709,6 +2344,9 @@ namespace POS.Entities.Data.Migrations
 
                     b.Property<string>("LogoPath")
                         .HasColumnType("nvarchar(max)");
+
+                    b.Property<decimal?>("MaxDiscountPercent")
+                        .HasColumnType("decimal(18,2)");
 
                     b.Property<string>("ReceiptFooter")
                         .HasColumnType("nvarchar(max)");
@@ -1754,6 +2392,9 @@ namespace POS.Entities.Data.Migrations
                         .HasColumnType("datetime2");
 
                     b.Property<bool>("IsActive")
+                        .HasColumnType("bit");
+
+                    b.Property<bool>("IsCash")
                         .HasColumnType("bit");
 
                     b.Property<string>("Name")
@@ -1818,6 +2459,9 @@ namespace POS.Entities.Data.Migrations
 
                     b.Property<bool>("IsMainBranch")
                         .HasColumnType("bit");
+
+                    b.Property<string>("Logo")
+                        .HasColumnType("nvarchar(max)");
 
                     b.Property<string>("Name")
                         .IsRequired()
@@ -2028,6 +2672,12 @@ namespace POS.Entities.Data.Migrations
 
                     b.HasIndex("ProductId");
 
+                    b.HasIndex("ReferenceId");
+
+                    b.HasIndex("ShopId", "ProductId", "BatchId");
+
+                    SqlServerIndexBuilderExtensions.IncludeProperties(b.HasIndex("ShopId", "ProductId", "BatchId"), new[] { "QuantityIn", "QuantityOut", "TenantId", "IsActive" });
+
                     b.ToTable("StockTransactions");
                 });
 
@@ -2068,6 +2718,56 @@ namespace POS.Entities.Data.Migrations
                     b.Navigation("Product");
                 });
 
+            modelBuilder.Entity("POS.Entities.Catalog.ProductPack", b =>
+                {
+                    b.HasOne("POS.Entities.Catalog.Product", "Product")
+                        .WithMany("Packs")
+                        .HasForeignKey("ProductId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Product");
+                });
+
+            modelBuilder.Entity("POS.Entities.Customers.CustomerCredit", b =>
+                {
+                    b.HasOne("POS.Entities.Customers.Customer", "Customer")
+                        .WithMany("Credits")
+                        .HasForeignKey("CustomerId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("POS.Entities.Settings.PaymentMethod", "PaymentMethod")
+                        .WithMany()
+                        .HasForeignKey("PaymentMethodId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("POS.Entities.Finance.RegisterSession", "RegisterSession")
+                        .WithMany()
+                        .HasForeignKey("RegisterSessionId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("POS.Entities.Sales.Sale", "Sale")
+                        .WithMany("CustomerCredits")
+                        .HasForeignKey("SaleId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("POS.Entities.Sales.SaleReturn", "SaleReturn")
+                        .WithMany()
+                        .HasForeignKey("SaleReturnId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.Navigation("Customer");
+
+                    b.Navigation("PaymentMethod");
+
+                    b.Navigation("RegisterSession");
+
+                    b.Navigation("Sale");
+
+                    b.Navigation("SaleReturn");
+                });
+
             modelBuilder.Entity("POS.Entities.Entities.Catalog.ProductBatch", b =>
                 {
                     b.HasOne("POS.Entities.Catalog.Product", "Product")
@@ -2104,9 +2804,45 @@ namespace POS.Entities.Data.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
 
+                    b.HasOne("POS.Entities.Finance.RegisterSession", "RegisterSession")
+                        .WithMany()
+                        .HasForeignKey("RegisterSessionId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.Navigation("ExpenseCategory");
 
                     b.Navigation("PaymentMethod");
+
+                    b.Navigation("RegisterSession");
+                });
+
+            modelBuilder.Entity("POS.Entities.Finance.RegisterCashMovement", b =>
+                {
+                    b.HasOne("POS.Entities.Identity.User", "PerformedByUser")
+                        .WithMany()
+                        .HasForeignKey("PerformedByUserId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("POS.Entities.Finance.RegisterSession", "RegisterSession")
+                        .WithMany("Movements")
+                        .HasForeignKey("RegisterSessionId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("PerformedByUser");
+
+                    b.Navigation("RegisterSession");
+                });
+
+            modelBuilder.Entity("POS.Entities.Finance.RegisterSession", b =>
+                {
+                    b.HasOne("POS.Entities.Identity.User", "User")
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("User");
                 });
 
             modelBuilder.Entity("POS.Entities.Identity.RolePermission", b =>
@@ -2202,6 +2938,11 @@ namespace POS.Entities.Data.Migrations
                         .HasForeignKey("BatchId")
                         .OnDelete(DeleteBehavior.Restrict);
 
+                    b.HasOne("POS.Entities.Catalog.ProductPack", "Pack")
+                        .WithMany()
+                        .HasForeignKey("PackId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.HasOne("POS.Entities.Catalog.Product", "Product")
                         .WithMany("PurchaseDetails")
                         .HasForeignKey("ProductId")
@@ -2215,6 +2956,8 @@ namespace POS.Entities.Data.Migrations
                         .IsRequired();
 
                     b.Navigation("Batch");
+
+                    b.Navigation("Pack");
 
                     b.Navigation("Product");
 
@@ -2241,6 +2984,11 @@ namespace POS.Entities.Data.Migrations
 
             modelBuilder.Entity("POS.Entities.Purchasing.PurchaseReturnDetail", b =>
                 {
+                    b.HasOne("POS.Entities.Catalog.ProductPack", "Pack")
+                        .WithMany()
+                        .HasForeignKey("PackId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.HasOne("POS.Entities.Catalog.Product", "Product")
                         .WithMany()
                         .HasForeignKey("ProductId")
@@ -2252,6 +3000,8 @@ namespace POS.Entities.Data.Migrations
                         .HasForeignKey("PurchaseReturnId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
+
+                    b.Navigation("Pack");
 
                     b.Navigation("Product");
 
@@ -2271,6 +3021,11 @@ namespace POS.Entities.Data.Migrations
                         .HasForeignKey("PurchaseId")
                         .OnDelete(DeleteBehavior.Restrict);
 
+                    b.HasOne("POS.Entities.Finance.RegisterSession", "RegisterSession")
+                        .WithMany()
+                        .HasForeignKey("RegisterSessionId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.HasOne("POS.Entities.Purchasing.Supplier", "Supplier")
                         .WithMany("SupplierPayments")
                         .HasForeignKey("SupplierId")
@@ -2281,17 +3036,33 @@ namespace POS.Entities.Data.Migrations
 
                     b.Navigation("Purchase");
 
+                    b.Navigation("RegisterSession");
+
                     b.Navigation("Supplier");
                 });
 
             modelBuilder.Entity("POS.Entities.Sales.Sale", b =>
                 {
+                    b.HasOne("POS.Entities.Customers.Customer", "Customer")
+                        .WithMany("Sales")
+                        .HasForeignKey("CustomerId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.HasOne("POS.Entities.Settings.PaymentMethod", "PaymentMethod")
                         .WithMany()
                         .HasForeignKey("PaymentMethodId")
                         .OnDelete(DeleteBehavior.Restrict);
 
+                    b.HasOne("POS.Entities.Finance.RegisterSession", "RegisterSession")
+                        .WithMany()
+                        .HasForeignKey("RegisterSessionId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.Navigation("Customer");
+
                     b.Navigation("PaymentMethod");
+
+                    b.Navigation("RegisterSession");
                 });
 
             modelBuilder.Entity("POS.Entities.Sales.SaleDetail", b =>
@@ -2299,6 +3070,11 @@ namespace POS.Entities.Data.Migrations
                     b.HasOne("POS.Entities.Entities.Catalog.ProductBatch", "Batch")
                         .WithMany()
                         .HasForeignKey("BatchId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("POS.Entities.Catalog.ProductPack", "Pack")
+                        .WithMany()
+                        .HasForeignKey("PackId")
                         .OnDelete(DeleteBehavior.Restrict);
 
                     b.HasOne("POS.Entities.Catalog.Product", "Product")
@@ -2315,28 +3091,78 @@ namespace POS.Entities.Data.Migrations
 
                     b.Navigation("Batch");
 
+                    b.Navigation("Pack");
+
                     b.Navigation("Product");
+
+                    b.Navigation("Sale");
+                });
+
+            modelBuilder.Entity("POS.Entities.Sales.SalePayment", b =>
+                {
+                    b.HasOne("POS.Entities.Settings.PaymentMethod", "PaymentMethod")
+                        .WithMany()
+                        .HasForeignKey("PaymentMethodId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("POS.Entities.Sales.Sale", "Sale")
+                        .WithMany("SalePayments")
+                        .HasForeignKey("SaleId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("PaymentMethod");
 
                     b.Navigation("Sale");
                 });
 
             modelBuilder.Entity("POS.Entities.Sales.SaleReturn", b =>
                 {
+                    b.HasOne("POS.Entities.Settings.PaymentMethod", "RefundMethod")
+                        .WithMany()
+                        .HasForeignKey("RefundMethodId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("POS.Entities.Finance.RegisterSession", "RegisterSession")
+                        .WithMany()
+                        .HasForeignKey("RegisterSessionId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.HasOne("POS.Entities.Sales.Sale", "Sale")
                         .WithMany("SaleReturns")
                         .HasForeignKey("SaleId")
                         .OnDelete(DeleteBehavior.Restrict);
+
+                    b.Navigation("RefundMethod");
+
+                    b.Navigation("RegisterSession");
 
                     b.Navigation("Sale");
                 });
 
             modelBuilder.Entity("POS.Entities.Sales.SaleReturnDetail", b =>
                 {
+                    b.HasOne("POS.Entities.Entities.Catalog.ProductBatch", "Batch")
+                        .WithMany()
+                        .HasForeignKey("BatchId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("POS.Entities.Catalog.ProductPack", "Pack")
+                        .WithMany()
+                        .HasForeignKey("PackId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.HasOne("POS.Entities.Catalog.Product", "Product")
                         .WithMany()
                         .HasForeignKey("ProductId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
+
+                    b.HasOne("POS.Entities.Sales.SaleDetail", "SaleDetail")
+                        .WithMany()
+                        .HasForeignKey("SaleDetailId")
+                        .OnDelete(DeleteBehavior.Restrict);
 
                     b.HasOne("POS.Entities.Sales.SaleReturn", "SaleReturn")
                         .WithMany("SaleReturnDetails")
@@ -2344,7 +3170,13 @@ namespace POS.Entities.Data.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
 
+                    b.Navigation("Batch");
+
+                    b.Navigation("Pack");
+
                     b.Navigation("Product");
+
+                    b.Navigation("SaleDetail");
 
                     b.Navigation("SaleReturn");
                 });
@@ -2413,6 +3245,8 @@ namespace POS.Entities.Data.Migrations
 
                     b.Navigation("Batches");
 
+                    b.Navigation("Packs");
+
                     b.Navigation("PurchaseDetails");
 
                     b.Navigation("SaleDetails");
@@ -2425,9 +3259,21 @@ namespace POS.Entities.Data.Migrations
                     b.Navigation("Products");
                 });
 
+            modelBuilder.Entity("POS.Entities.Customers.Customer", b =>
+                {
+                    b.Navigation("Credits");
+
+                    b.Navigation("Sales");
+                });
+
             modelBuilder.Entity("POS.Entities.Finance.ExpenseCategory", b =>
                 {
                     b.Navigation("Expenses");
+                });
+
+            modelBuilder.Entity("POS.Entities.Finance.RegisterSession", b =>
+                {
+                    b.Navigation("Movements");
                 });
 
             modelBuilder.Entity("POS.Entities.Identity.Permission", b =>
@@ -2479,7 +3325,11 @@ namespace POS.Entities.Data.Migrations
 
             modelBuilder.Entity("POS.Entities.Sales.Sale", b =>
                 {
+                    b.Navigation("CustomerCredits");
+
                     b.Navigation("SaleDetails");
+
+                    b.Navigation("SalePayments");
 
                     b.Navigation("SaleReturns");
                 });

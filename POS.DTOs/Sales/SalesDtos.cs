@@ -31,6 +31,9 @@ namespace POS.DTOs.Sales
         public int ProductId { get; set; }
         public string? ProductName { get; set; }
         public decimal Quantity { get; set; }
+        public int? PackId { get; set; }
+        public string? PackName { get; set; }
+        public decimal PiecesPerPack { get; set; } = 1;
         public decimal SalePrice { get; set; }
         public DiscountType DiscountType { get; set; }
         public decimal DiscountValue { get; set; }
@@ -46,6 +49,8 @@ namespace POS.DTOs.Sales
     {
         public int ProductId { get; set; }
         public decimal Quantity { get; set; }
+        /// <summary>Sell or buy in this pack: quantity and price are then per pack.</summary>
+        public int? PackId { get; set; }
         public decimal SalePrice { get; set; }
         public DiscountType DiscountType { get; set; } = DiscountType.Flat;
         public decimal DiscountValue { get; set; }
@@ -80,6 +85,8 @@ namespace POS.DTOs.Sales
     // InvoiceNo generated server-side per Shop, same reasoning as Purchase.
     public class CreateSaleDto
     {
+        /// <summary>One new id per bill. Sending the same bill again returns the saved sale.</summary>
+        public Guid? RequestId { get; set; }
         public int? CustomerId { get; set; }
         public string? CustomerName { get; set; }
         public DateTime SaleDate { get; set; }
@@ -102,20 +109,32 @@ namespace POS.DTOs.Sales
         public int ProductId { get; set; }
         public string? ProductName { get; set; }
         public decimal Quantity { get; set; }
+        public int? PackId { get; set; }
+        public string? PackName { get; set; }
+        public decimal PiecesPerPack { get; set; } = 1;
         public decimal SalePrice { get; set; }
         public decimal Discount { get; set; }
         public decimal Tax { get; set; }
         public decimal Total { get; set; }
+        public int? SaleDetailId { get; set; }
+        public int? BatchId { get; set; }
+        public string? BatchNo { get; set; }
+        public bool IsDamaged { get; set; }
     }
 
+    // With an invoice the server works out price, discount, tax and total from the sale.
+    // SalePrice, Discount and Tax are only used for a return without an invoice.
     public class CreateSaleReturnDetailDto
     {
+        public int? SaleDetailId { get; set; }
         public int ProductId { get; set; }
         public decimal Quantity { get; set; }
+        /// <summary>Only for a return without an invoice; with one, the line of the sale decides.</summary>
+        public int? PackId { get; set; }
         public decimal SalePrice { get; set; }
         public decimal Discount { get; set; }
         public decimal Tax { get; set; }
-        public decimal Total { get; set; }
+        public bool IsDamaged { get; set; }
     }
 
     public class SaleReturnDto
@@ -130,16 +149,50 @@ namespace POS.DTOs.Sales
         public decimal Discount { get; set; }
         public decimal Tax { get; set; }
         public decimal GrandTotal { get; set; }
+        public decimal BalanceReduced { get; set; }
+        public decimal RefundAmount { get; set; }
+        public int? RefundMethodId { get; set; }
+        public string? RefundMethodName { get; set; }
         public string? Remarks { get; set; }
         public List<SaleReturnDetailDto> Items { get; set; } = new();
+    }
+
+    /// <summary>What saving this return would do, worked out without saving it.</summary>
+    public class SaleReturnPreviewDto
+    {
+        public List<decimal> ItemTotals { get; set; } = new(); // same order as the items sent
+        public decimal SubTotal { get; set; }
+        public decimal Discount { get; set; }
+        public decimal Tax { get; set; }
+        public decimal GrandTotal { get; set; }
+        public decimal DueReduced { get; set; }
+        public decimal BalanceReduced { get; set; }
+        public decimal RefundAmount { get; set; }
+    }
+
+    public class ReturnableLineDto
+    {
+        public int SaleDetailId { get; set; }
+        public int ProductId { get; set; }
+        public string? ProductName { get; set; }
+        public string? BatchNo { get; set; }
+        public DateTime? ExpiryDate { get; set; }
+        public decimal SalePrice { get; set; }
+        public int? PackId { get; set; }
+        public string? PackName { get; set; }
+        public decimal PiecesPerPack { get; set; } = 1;
+        public decimal QuantitySold { get; set; }
+        public decimal QuantityReturned { get; set; }
+        public decimal QuantityLeft { get; set; }
     }
 
     public class CreateSaleReturnDto
     {
         public int? SaleId { get; set; }
         public DateTime ReturnDate { get; set; }
-        public decimal Discount { get; set; }
-        public decimal Tax { get; set; }
+        public decimal Discount { get; set; }  // only for a return without an invoice
+        public decimal Tax { get; set; }       // only for a return without an invoice
+        public int? RefundMethodId { get; set; }
         public string? Remarks { get; set; }
         public List<CreateSaleReturnDetailDto> Items { get; set; } = new();
     }

@@ -55,6 +55,8 @@ namespace POS.Entities.Services.Identity
             if (usernameTaken)
                 throw new InvalidOperationException($"Username '{dto.UserName}' is already taken.");
 
+            await EnsureRolesAndShopsAllowedAsync(dto.RoleIds, dto.ShopIds, new HashSet<int>());
+
             var user = _mapper.Map<User>(dto);
             user.TenantId = _currentUser.TenantId;
             user.PasswordHash = BCrypt.Net.BCrypt.HashPassword(dto.Password);
@@ -86,6 +88,9 @@ namespace POS.Entities.Services.Identity
 
             if (usernameTaken)
                 throw new InvalidOperationException($"Username '{dto.UserName}' is already taken.");
+
+            await EnsureRolesAndShopsAllowedAsync(
+                dto.RoleIds, dto.ShopIds, user.UserRoles.Select(ur => ur.RoleId).ToHashSet());
 
             user.UserName = dto.UserName;
             user.FullName = dto.FullName;
@@ -122,6 +127,32 @@ namespace POS.Entities.Services.Identity
 
             return await GetByIdAsync(user.Id)
                 ?? throw new InvalidOperationException("User was updated but could not be reloaded.");
+        }
+
+        // Ids come from the client: they must belong to this tenant, and a role that carries
+        // platform permissions can only be given out by a platform admin.
+        private async Task EnsureRolesAndShopsAllowedAsync(
+            List<int> requestedRoleIds, List<int> requestedShopIds, HashSet<int> currentRoleIds)
+        {
+            var roleIds = requestedRoleIds.Distinct().ToList();
+            var roles = await _db.Roles
+                .Where(r => r.TenantId == _currentUser.TenantId && roleIds.Contains(r.Id))
+                .Select(r => new { r.Id, Permissions = r.RolePermissions.Select(rp => rp.Permission.Name).ToList() })
+                .ToListAsync();
+
+            if (roles.Count != roleIds.Count)
+                throw new InvalidOperationException("One or more of the selected roles do not exist.");
+
+            if (!_currentUser.IsPlatformAdmin &&
+                roles.Any(r => !currentRoleIds.Contains(r.Id) && r.Permissions.Any(PlatformPermissions.IsPlatformOnly)))
+                throw new InvalidOperationException("Only the platform administrator can assign this role.");
+
+            var shopIds = requestedShopIds.Distinct().ToList();
+            var shopCount = await _db.Shops
+                .CountAsync(s => s.TenantId == _currentUser.TenantId && s.IsActive && shopIds.Contains(s.Id));
+
+            if (shopCount != shopIds.Count)
+                throw new InvalidOperationException("One or more of the selected shops do not exist.");
         }
 
         public async Task DeleteAsync(int id)

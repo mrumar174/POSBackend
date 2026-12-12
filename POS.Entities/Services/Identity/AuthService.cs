@@ -6,13 +6,17 @@ using Microsoft.IdentityModel.Tokens;
 using POS.DTOs.Auth;
 using POS.DTOs.Common;
 using POS.DTOs.Identity;
+using POS.DTOs.Tenancy;
 using POS.Entities.Data;
 using POS.Entities.Identity;
 using POS.Entities.IServices.Identity;
+using POS.Entities.Entities.Tenancy;
 using POS.Entities.Tenancy;
 using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
 using System.Text;
+using ActivityLog = POS.Entities.Common.ActivityLog;
+using ActivityActions = POS.Entities.Common.ActivityActions;
 
 namespace POS.Entities.Services.Identity
 {
@@ -22,14 +26,67 @@ namespace POS.Entities.Services.Identity
         private readonly IMapper _mapper;
         private readonly IConfiguration _config;
 
-        public AuthService(ApplicationDbContext db, IMapper mapper, IConfiguration config)
+        private readonly ITenantService _tenantService;
+
+        public AuthService(ApplicationDbContext db, IMapper mapper, IConfiguration config, ITenantService tenantService)
         {
+            _tenantService = tenantService;
             _db = db;
             _mapper = mapper;
             _config = config;
         }
 
+        /// <summary>Logs every login and every failed one in the activity log of the tenant (never the password).</summary>
         public async Task<AuthResponseDto> LoginAsync(LoginDto dto)
+        {
+            AuthResponseDto result;
+            try
+            {
+                result = await LoginCoreAsync(dto);
+            }
+            catch (UnauthorizedAccessException ex)
+            {
+                await LogLoginAsync(dto, null, ActivityActions.LoginFailed, $"Login failed for '{dto.UserName}': {ex.Message}");
+                throw;
+            }
+
+            await LogLoginAsync(dto, result, ActivityActions.Login, $"'{result.User?.UserName}' logged in");
+            return result;
+        }
+
+        private async Task LogLoginAsync(LoginDto dto, AuthResponseDto? result, string action, string summary)
+        {
+            try
+            {
+                // Only for a tenant that exists, so guessing numbers does not fill the log.
+                if (!await _db.Tenants.IgnoreQueryFilters().AnyAsync(t => t.Id == dto.TenantId)) return;
+
+                var userName = (dto.UserName ?? "").Trim();
+                var userId = result?.User?.Id ?? await _db.Users.IgnoreQueryFilters()
+                    .Where(u => u.TenantId == dto.TenantId && u.UserName.ToLower() == userName.ToLower())
+                    .Select(u => (int?)u.Id).FirstOrDefaultAsync();
+
+                _db.ActivityLogs.Add(new ActivityLog
+                {
+                    TenantId = dto.TenantId,
+                    ShopId = result?.ShopId ?? dto.ShopId,
+                    UserId = userId,
+                    UserName = userName.Length > 100 ? userName[..100] : userName,
+                    Action = action,
+                    Entity = nameof(User),
+                    RecordId = userId?.ToString(),
+                    Record = userName.Length > 200 ? userName[..200] : userName,
+                    Summary = summary.Length > 500 ? summary[..499] + "…" : summary
+                });
+                await _db.SaveChangesAsync();
+            }
+            catch (Exception)
+            {
+                // The log must never stop someone from logging in, nor hide why their login failed.
+            }
+        }
+
+        private async Task<AuthResponseDto> LoginCoreAsync(LoginDto dto)
         {
             var user = await _db.Users
                 .IgnoreQueryFilters()
@@ -80,7 +137,7 @@ namespace POS.Entities.Services.Identity
             // ─────────────────────────────────────────────────────────────────────
 
             var activeShops = user.UserShops
-                .Where(us => us.Shop != null && us.Shop.IsActive)
+                .Where(us => us.Shop != null && us.Shop.IsActive && us.Shop.TenantId == user.TenantId)
                 .OrderByDescending(us => us.IsDefault)
                 .ToList();
 
@@ -101,7 +158,8 @@ namespace POS.Entities.Services.Identity
 
             var roles = user.UserRoles
                 .Select(ur => ur.Role)
-                .Where(r => r != null && r.IsActive)
+                // Query filters are off here, so never honour a role that belongs to another tenant.
+                .Where(r => r != null && r.IsActive && r.TenantId == user.TenantId)
                 .ToList();
 
             var permissions = roles
@@ -168,91 +226,34 @@ namespace POS.Entities.Services.Identity
         }
         public async Task<AuthResponseDto> SignupAsync(TenantSignupDto dto)
         {
-            var slug = await GenerateUniqueSlugAsync(dto.BusinessName);
-            var tenantCode = await GenerateNextTenantCodeAsync();
+            if (string.IsNullOrWhiteSpace(dto.AdminUserName) || string.IsNullOrWhiteSpace(dto.AdminPassword))
+                throw new InvalidOperationException("An admin username and password are required.");
 
-            var tenant = new Tenant
+            // Same path as a tenant created by the platform owner, so the new owner gets an
+            // Admin role and the trial has an end date.
+            var tenant = await _tenantService.CreateAsync(new CreateTenantDto
             {
-                Code = tenantCode,
                 BusinessName = dto.BusinessName,
                 OwnerName = dto.OwnerName,
                 ContactNo = dto.ContactNo,
                 Email = dto.Email,
                 Address = dto.Address,
                 City = dto.City,
-                Slug = slug,
-                SubscriptionStartDate = DateTime.Now
-            };
-
-            var shop = new Shop
-            {
-                Code = "SHOP-00001",
-                Name = string.IsNullOrWhiteSpace(dto.MainShopName) ? "Main Branch" : dto.MainShopName,
-                Address = dto.Address,
-                City = dto.City,
-                ContactNo = dto.ContactNo,
-                IsMainBranch = true,
-                InvoicePrefix = tenantCode
-            };
-            tenant.Shops.Add(shop);
-
-            var adminUser = new User
-            {
-                UserName = dto.AdminUserName,
-                FullName = dto.AdminFullName,
-                PasswordHash = BCrypt.Net.BCrypt.HashPassword(dto.AdminPassword)
-            };
-            adminUser.UserShops.Add(new UserShop { Shop = shop, IsDefault = true });
-            tenant.Users.Add(adminUser);
-
-            // Tenant, Shop, User, and UserShop all save together in one transaction —
-            // if anything fails, nothing is half-created.
-            _db.Tenants.Add(tenant);
-            await _db.SaveChangesAsync();
+                MainShopName = dto.MainShopName,
+                Logo = dto.Logo,
+                AdminUserName = dto.AdminUserName,
+                AdminFullName = dto.AdminFullName,
+                AdminPassword = dto.AdminPassword,
+                IsTrial = true
+            });
 
             // Log the new admin straight in — no separate login call needed after signup.
-            var (token, expiresAtUtc) = GenerateToken(
-                adminUser.Id, tenant.Id, shop.Id, adminUser.UserName,
-                roles: Enumerable.Empty<string>(),        // no role assigned yet — attach one via /api/Roles + PUT /api/Users/{id}
-                permissions: Enumerable.Empty<string>());
-
-            return new AuthResponseDto
+            return await LoginAsync(new LoginDto
             {
-                Token = token,
-                ExpiresAtUtc = expiresAtUtc,
                 TenantId = tenant.Id,
-                ShopId = shop.Id,
-                User = new UserDto
-                {
-                    Id = adminUser.Id,
-                    UserName = adminUser.UserName,
-                    FullName = adminUser.FullName,
-                    Roles = new List<string>(),
-                    ShopIds = new List<int> { shop.Id }
-                }
-            };
-        }
-
-        private async Task<string> GenerateUniqueSlugAsync(string businessName)
-        {
-            var baseSlug = new string(businessName.ToLower()
-                    .Select(c => char.IsLetterOrDigit(c) ? c : '-')
-                    .ToArray())
-                .Trim('-');
-            while (baseSlug.Contains("--")) baseSlug = baseSlug.Replace("--", "-");
-
-            var slug = baseSlug;
-            var suffix = 1;
-            while (await _db.Tenants.AnyAsync(t => t.Slug == slug))
-                slug = $"{baseSlug}-{suffix++}";
-
-            return slug;
-        }
-
-        private async Task<string> GenerateNextTenantCodeAsync()
-        {
-            var count = await _db.Tenants.CountAsync();
-            return $"TEN-{(count + 1):D5}";
+                UserName = dto.AdminUserName,
+                Password = dto.AdminPassword
+            });
         }
     }
 }

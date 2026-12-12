@@ -21,5 +21,10 @@ namespace POS.Entities.Settings
         public string? ReceiptHeader { get; set; }
         public string? ReceiptFooter { get; set; }
         public string? LogoPath { get; set; }
+        /// <summary>A bigger discount needs the permission Sales.ExtraDiscount. Null = no limit.</summary>
+        public decimal? MaxDiscountPercent { get; set; }
+
+        /// <summary>Activity log entries older than this many months are deleted (1 to 120).</summary>
+        public int ActivityLogMonths { get; set; } = 12;
     }
 }

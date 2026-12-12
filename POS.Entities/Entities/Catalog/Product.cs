@@ -42,6 +42,7 @@ namespace POS.Entities.Catalog
         // Navigation
         public ICollection<ProductBatch> Batches { get; set; } = new List<ProductBatch>();
         public ICollection<ProductBarcode> Barcodes { get; set; } = new List<ProductBarcode>();
+        public ICollection<ProductPack> Packs { get; set; } = new List<ProductPack>();
         public ICollection<PurchaseDetail> PurchaseDetails { get; set; } = new List<PurchaseDetail>();
         public ICollection<SaleDetail> SaleDetails { get; set; } = new List<SaleDetail>();
         public ICollection<StockTransaction> StockTransactions { get; set; } = new List<StockTransaction>();

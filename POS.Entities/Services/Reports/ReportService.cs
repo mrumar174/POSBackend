@@ -1,4 +1,6 @@
-﻿using POS.DTOs.Customers;
+﻿using POS.Entities.Common;
+using POS.Entities.Services.Customers;
+using POS.DTOs.Customers;
 using Microsoft.EntityFrameworkCore;
 using POS.DTOs.Reports;
 using POS.Entities.Data;
@@ -14,10 +16,12 @@ namespace POS.Entities.Services.Reports
     public class ReportService : IReportService
     {
         private readonly ApplicationDbContext _db;
+        private readonly ICurrentUserService _currentUser;
 
-        public ReportService(ApplicationDbContext db)
+        public ReportService(ApplicationDbContext db, ICurrentUserService currentUser)
         {
             _db = db;
+            _currentUser = currentUser;
         }
 
         // ============================================================
@@ -353,7 +357,10 @@ namespace POS.Entities.Services.Reports
 
             var purchaseInvoiceNos = await _db.Purchases.Where(p => purchaseIds.Contains(p.Id)).ToDictionaryAsync(p => p.Id, p => p.InvoiceNo);
             var purchaseReturnNos = await _db.PurchaseReturns.Where(r => purchaseReturnIds.Contains(r.Id)).ToDictionaryAsync(r => r.Id, r => r.ReturnNo);
-            // Add Sale/SaleReturn/StockAdjustment lookups here once those modules exist, following the same pattern.
+            var saleIds = transactionsInRange.Where(t => t.ReferenceType == "Sale" && t.ReferenceId.HasValue).Select(t => t.ReferenceId!.Value).ToList();
+            var saleReturnIds = transactionsInRange.Where(t => t.ReferenceType == "SaleReturn" && t.ReferenceId.HasValue).Select(t => t.ReferenceId!.Value).ToList();
+            var saleInvoiceNos = await _db.Sales.Where(s => saleIds.Contains(s.Id)).ToDictionaryAsync(s => s.Id, s => s.InvoiceNo);
+            var saleReturnNos = await _db.SaleReturns.Where(r => saleReturnIds.Contains(r.Id)).ToDictionaryAsync(r => r.Id, r => r.ReturnNo);
 
             // NEW: resolve batch number + expiry for transactions that belong to a batch
             var batchIds = transactionsInRange
@@ -377,6 +384,8 @@ namespace POS.Entities.Services.Reports
                 {
                     "Purchase" when t.ReferenceId.HasValue => purchaseInvoiceNos.GetValueOrDefault(t.ReferenceId.Value),
                     "PurchaseReturn" when t.ReferenceId.HasValue => purchaseReturnNos.GetValueOrDefault(t.ReferenceId.Value),
+                    "Sale" when t.ReferenceId.HasValue => saleInvoiceNos.GetValueOrDefault(t.ReferenceId.Value),
+                    "SaleReturn" when t.ReferenceId.HasValue => saleReturnNos.GetValueOrDefault(t.ReferenceId.Value),
                     _ => null
                 };
 
@@ -406,32 +415,36 @@ namespace POS.Entities.Services.Reports
         }
 
         // ============================================================
-        // AVAILABLE NOW (partial) — Tax report
-        // Purchase side is real; Sale side is 0 until Sales module exists.
+        // Tax report: collected on sales (less returns) and paid on purchases
         // ============================================================
 
         public async Task<TaxReportDto> GetTaxReportAsync(DateTime? fromDate, DateTime? toDate)
         {
             var (from, toExclusive) = ResolveRange(fromDate, toDate);
 
+            // Tax on the invoice itself plus the tax on its lines.
             var purchases = await _db.Purchases
                 .Where(p => p.PurchaseDate >= from && p.PurchaseDate < toExclusive)
-                .Select(p => new { p.PurchaseDate, p.Tax })
+                .Select(p => new { p.PurchaseDate, Tax = p.Tax + p.PurchaseDetails.Sum(d => d.Tax) })
                 .ToListAsync();
 
             var purchaseTaxByDay = purchases
                 .GroupBy(p => p.PurchaseDate.Date)
                 .ToDictionary(g => g.Key, g => g.Sum(x => x.Tax));
 
-            // ---- Uncomment once Sale exists, matching this exact shape: ----
-            // var sales = await _db.Sales
-            //     .Where(s => s.Status == Common.SaleStatus.Completed && s.SaleDate >= from && s.SaleDate < toExclusive)
-            //     .Select(s => new { s.SaleDate, s.Tax })
-            //     .ToListAsync();
-            // var salesTaxByDay = sales
-            //     .GroupBy(s => s.SaleDate.Date)
-            //     .ToDictionary(g => g.Key, g => g.Sum(x => x.Tax));
-            var salesTaxByDay = new Dictionary<DateTime, decimal>(); // empty until Sales exists
+            var sales = await _db.Sales
+                .Where(s => s.Status == SaleStatus.Completed && s.SaleDate >= from && s.SaleDate < toExclusive)
+                .Select(s => new { Date = s.SaleDate, Tax = s.Tax + s.SaleDetails.Sum(d => d.Tax) })
+                .ToListAsync();
+            var returns = await _db.SaleReturns
+                .Where(r => r.ReturnDate >= from && r.ReturnDate < toExclusive)
+                .Select(r => new { Date = r.ReturnDate, Tax = r.Tax + r.SaleReturnDetails.Sum(d => d.Tax) })
+                .ToListAsync();
+
+            var salesTaxByDay = sales
+                .Concat(returns.Select(r => new { r.Date, Tax = -r.Tax }))
+                .GroupBy(s => s.Date.Date)
+                .ToDictionary(g => g.Key, g => g.Sum(x => x.Tax));
 
             var dailyBreakdown = EnumerateDays(from, toExclusive)
                 .Select(d => new DailyTaxPointDto
@@ -472,34 +485,42 @@ namespace POS.Entities.Services.Reports
 
             var sales = await _db.Sales
                 .Where(s => s.Status == Common.SaleStatus.Completed && s.SaleDate >= from && s.SaleDate < toExclusive)
-                .Select(s => new { s.SaleDate, s.SubTotal, s.Discount, s.Tax, s.GrandTotal, s.PaidAmount })
+                .Select(s => new { s.SaleDate, s.SubTotal, s.Discount, s.Tax, s.GrandTotal, Collected = s.PaidAmount - s.ChangeAmount })
                 .ToListAsync();
 
-            var dailyGroups = sales
-                .GroupBy(s => s.SaleDate.Date)
-                .ToDictionary(g => g.Key, g => new DailySalesPointDto
+            var returns = await _db.SaleReturns
+                .Where(r => r.ReturnDate >= from && r.ReturnDate < toExclusive)
+                .Select(r => new { r.ReturnDate, r.SubTotal, r.Discount, r.Tax, r.GrandTotal, r.RefundAmount })
+                .ToListAsync();
+
+            // Only days with sales or returns. A return counts on the day it was made.
+            var dailyBreakdown = sales.Select(s => new { s.SaleDate.Date, Invoices = 1, Amount = s.GrandTotal })
+                .Concat(returns.Select(r => new { r.ReturnDate.Date, Invoices = 0, Amount = -r.GrandTotal }))
+                .GroupBy(x => x.Date)
+                .Select(g => new DailySalesPointDto
                 {
                     Date = g.Key,
-                    InvoiceCount = g.Count(),
-                    NetSales = g.Sum(x => x.GrandTotal)
-                });
-
-            // Only days that actually have sales (no zero-filled days)
-            var dailyBreakdown = dailyGroups.Values.OrderBy(p => p.Date).ToList();
+                    InvoiceCount = g.Sum(x => x.Invoices),
+                    NetSales = g.Sum(x => x.Amount)
+                })
+                .OrderBy(p => p.Date)
+                .ToList();
 
             var totalInvoices = sales.Count;
-            var totalNetSales = sales.Sum(s => s.GrandTotal);
+            var totalReturns = returns.Sum(r => r.GrandTotal);
+            var totalNetSales = sales.Sum(s => s.GrandTotal) - totalReturns;
 
             return new SalesSummaryReportDto
             {
                 FromDate = from,
                 ToDate = toExclusive.AddDays(-1),
                 TotalInvoices = totalInvoices,
-                TotalGrossSales = sales.Sum(s => s.SubTotal),
-                TotalDiscount = sales.Sum(s => s.Discount),
-                TotalTax = sales.Sum(s => s.Tax),
+                TotalGrossSales = sales.Sum(s => s.SubTotal) - returns.Sum(r => r.SubTotal),
+                TotalDiscount = sales.Sum(s => s.Discount) - returns.Sum(r => r.Discount),
+                TotalTax = sales.Sum(s => s.Tax) - returns.Sum(r => r.Tax),
+                TotalReturns = totalReturns,
                 TotalNetSales = totalNetSales,
-                TotalCollected = sales.Sum(s => s.PaidAmount),
+                TotalCollected = sales.Sum(s => s.Collected) - returns.Sum(r => r.RefundAmount),
                 AverageInvoiceValue = totalInvoices > 0 ? totalNetSales / totalInvoices : 0,
                 DailyBreakdown = dailyBreakdown
             };
@@ -511,30 +532,18 @@ namespace POS.Entities.Services.Reports
             var (from, toExclusive) = ResolveRange(fromDate, toDate);
             top = Math.Clamp(top <= 0 ? 20 : top, 1, 100);
 
-            var query = _db.SaleDetails
-                .Include(d => d.Sale)
-                .Include(d => d.Product).ThenInclude(p => p.Category)
-                .Where(d => d.Sale.Status == Common.SaleStatus.Completed && d.Sale.SaleDate >= from && d.Sale.SaleDate < toExclusive);
-
-            if (categoryId.HasValue)
-                query = query.Where(d => d.Product.CategoryId == categoryId.Value);
-
-            var rows = await query
-                .GroupBy(d => new { d.ProductId, d.Product.Name, d.Product.ProductCode, CategoryName = d.Product.Category.Name })
-                .Select(g => new ProductSalesReportRowDto
-                {
-                    ProductId = g.Key.ProductId,
-                    ProductName = g.Key.Name,
-                    ProductCode = g.Key.ProductCode,
-                    CategoryName = g.Key.CategoryName,
-                    QuantitySold = g.Sum(d => d.Quantity),
-                    TotalRevenue = g.Sum(d => d.Total),
-                    TotalDiscount = g.Sum(d => d.Discount)
-                })
-                .ToListAsync();
-
-            foreach (var row in rows)
-                row.AverageSellingPrice = row.QuantitySold > 0 ? row.TotalRevenue / row.QuantitySold : 0;
+            var figures = await ProductFigures.LoadAsync(_db, _currentUser.TenantId, from, toExclusive, categoryId);
+            var rows = figures.Select(f => new ProductSalesReportRowDto
+            {
+                ProductId = f.ProductId,
+                ProductName = f.ProductName,
+                ProductCode = f.ProductCode,
+                CategoryName = f.CategoryName,
+                QuantitySold = f.Quantity,
+                TotalRevenue = f.LineTotal,
+                TotalDiscount = f.LineDiscount,
+                AverageSellingPrice = f.Quantity > 0 ? f.LineTotal / f.Quantity : 0
+            });
 
             var sorted = sortBy?.ToLower() == "quantity"
                 ? rows.OrderByDescending(r => r.QuantitySold)
@@ -547,19 +556,16 @@ namespace POS.Entities.Services.Reports
         {
             var (from, toExclusive) = ResolveRange(fromDate, toDate);
 
-            var rows = await _db.SaleDetails
-                .Include(d => d.Sale)
-                .Include(d => d.Product).ThenInclude(p => p.Category)
-                .Where(d => d.Sale.Status == Common.SaleStatus.Completed && d.Sale.SaleDate >= from && d.Sale.SaleDate < toExclusive)
-                .GroupBy(d => new { d.Product.CategoryId, d.Product.Category.Name })
+            var rows = (await ProductFigures.LoadAsync(_db, _currentUser.TenantId, from, toExclusive))
+                .GroupBy(f => new { f.CategoryId, f.CategoryName })
                 .Select(g => new CategorySalesReportRowDto
                 {
                     CategoryId = g.Key.CategoryId,
-                    CategoryName = g.Key.Name,
-                    QuantitySold = g.Sum(d => d.Quantity),
-                    TotalRevenue = g.Sum(d => d.Total)
+                    CategoryName = g.Key.CategoryName,
+                    QuantitySold = g.Sum(f => f.Quantity),
+                    TotalRevenue = g.Sum(f => f.LineTotal)
                 })
-                .ToListAsync();
+                .ToList();
 
             var grandTotal = rows.Sum(r => r.TotalRevenue);
             foreach (var row in rows)
@@ -572,43 +578,19 @@ namespace POS.Entities.Services.Reports
         {
             var (from, toExclusive) = ResolveRange(fromDate, toDate);
 
-            var query = _db.SaleDetails
-                .Include(d => d.Sale)
-                .Include(d => d.Product)
-                .Where(d => d.Sale.Status == Common.SaleStatus.Completed && d.Sale.SaleDate >= from && d.Sale.SaleDate < toExclusive);
-
-            if (categoryId.HasValue)
-                query = query.Where(d => d.Product.CategoryId == categoryId.Value);
-
-            var rows = await query
-                .GroupBy(d => new { d.ProductId, d.Product.Name, d.Product.PurchasePrice })
-                .Select(g => new
+            var items = (await ProductFigures.LoadAsync(_db, _currentUser.TenantId, from, toExclusive, categoryId))
+                .Select(f => new ProfitReportRowDto
                 {
-                    g.Key.ProductId,
-                    g.Key.Name,
-                    g.Key.PurchasePrice,
-                    QuantitySold = g.Sum(d => d.Quantity),
-                    TotalRevenue = g.Sum(d => d.Total)
+                    ProductId = f.ProductId,
+                    ProductName = f.ProductName,
+                    QuantitySold = f.Quantity,
+                    TotalRevenue = f.NetRevenue,
+                    TotalCost = f.Cost,
+                    GrossProfit = f.Profit,
+                    MarginPercent = f.NetRevenue > 0 ? Math.Round(f.Profit / f.NetRevenue * 100, 2) : 0
                 })
-                .ToListAsync();
-
-            var items = rows.Select(r =>
-            {
-                var totalCost = r.QuantitySold * r.PurchasePrice;
-                var grossProfit = r.TotalRevenue - totalCost;
-                return new ProfitReportRowDto
-                {
-                    ProductId = r.ProductId,
-                    ProductName = r.Name,
-                    QuantitySold = r.QuantitySold,
-                    TotalRevenue = r.TotalRevenue,
-                    TotalCost = totalCost,
-                    GrossProfit = grossProfit,
-                    MarginPercent = r.TotalRevenue > 0 ? Math.Round(grossProfit / r.TotalRevenue * 100, 2) : 0
-                };
-            })
-            .OrderByDescending(i => i.GrossProfit)
-            .ToList();
+                .OrderByDescending(i => i.GrossProfit)
+                .ToList();
 
             var totalRevenue = items.Sum(i => i.TotalRevenue);
             var totalCost = items.Sum(i => i.TotalCost);
@@ -709,24 +691,20 @@ namespace POS.Entities.Services.Reports
         {
             var today = DateTime.Today;
 
-            var customers = await _db.Customers
-                .Include(c => c.Credits)
-                .Include(c => c.Sales)
-                .ToListAsync();
+            var customers = await _db.Customers.AsNoTracking().ToListAsync();
+            var totalsById = await CustomerAccount.GetTotalsAsync(_db);
 
             var result = new List<CustomerDueReportRowDto>();
 
             foreach (var customer in customers)
             {
-                var unpaidSales = customer.Sales.Where(s => s.DueAmount > 0).ToList();
-                var totalCredit = customer.Credits.Where(c => c.Type == CustomerCreditType.Credit).Sum(c => c.Amount);
-                var totalPaid = customer.Credits.Where(c => c.Type == CustomerCreditType.Payment).Sum(c => c.Amount);
-                var currentBalance = customer.OpeningBalance + totalCredit - totalPaid;
+                var totals = totalsById.GetValueOrDefault(customer.Id) ?? new CustomerTotals();
+                var currentBalance = totals.Balance(customer.OpeningBalance);
 
-                if (currentBalance <= 0 && unpaidSales.Count == 0)
+                if (currentBalance <= 0 && totals.UnpaidCount == 0)
                     continue;
 
-                DateTime? oldest = unpaidSales.Any() ? unpaidSales.Min(s => s.SaleDate) : (customer.OpeningBalance > 0 ? customer.AddedOn : null);
+                DateTime? oldest = totals.OldestUnpaid ?? (customer.OpeningBalance > 0 ? customer.AddedOn : null);
                 var daysOverdue = oldest.HasValue ? (int)(today - oldest.Value).TotalDays : 0;
 
                 if (minDaysOverdue.HasValue && daysOverdue < minDaysOverdue.Value)
@@ -737,10 +715,10 @@ namespace POS.Entities.Services.Reports
                     CustomerId = customer.Id,
                     CustomerName = customer.Name,
                     ContactNo = customer.Phone,
-                    UnpaidInvoiceCount = unpaidSales.Count,
-                    TotalSales = customer.Sales.Sum(s => s.GrandTotal),
-                    TotalCredit = totalCredit,
-                    TotalPaid = totalPaid,
+                    UnpaidInvoiceCount = totals.UnpaidCount,
+                    TotalSales = totals.TotalSales,
+                    TotalCredit = totals.TotalCredit,
+                    TotalPaid = totals.TotalPaid,
                     CurrentBalance = currentBalance,
                     CreditLimit = customer.CreditLimit,
                     OldestUnpaidInvoiceDate = oldest,
@@ -762,8 +740,8 @@ namespace POS.Entities.Services.Reports
 
             var creditList = await qCredits.ToListAsync();
 
-            var totalCreditGiven = creditList.Where(c => c.Type == CustomerCreditType.Credit).Sum(c => c.Amount);
-            var totalPaymentReceived = creditList.Where(c => c.Type == CustomerCreditType.Payment).Sum(c => c.Amount);
+            var totalCreditGiven = CustomerAccount.TotalCredit(creditList);
+            var totalPaymentReceived = CustomerAccount.TotalPaid(creditList);
 
             var dues = await GetCustomerDuesAsync(null);
 

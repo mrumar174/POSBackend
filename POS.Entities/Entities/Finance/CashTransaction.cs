@@ -4,6 +4,7 @@ using POS.Entities.Settings;
 namespace POS.Entities.Finance
 {
     /// <summary>Shop-scoped: each branch has its own cash drawer/till. TransactionNo uniqueness becomes UQ(ShopId, TransactionNo).</summary>
+    [NotLogged]
     public class CashTransaction : ShopAuditableEntity
     {
         public string TransactionNo { get; set; } = default!;

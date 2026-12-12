@@ -48,6 +48,7 @@ namespace POS.Entities.Data
         public DbSet<Unit> Units => Set<Unit>();
         public DbSet<Product> Products => Set<Product>();
         public DbSet<ProductBarcode> ProductBarcodes => Set<ProductBarcode>();
+        public DbSet<ProductPack> ProductPacks => Set<ProductPack>();
 
         // Purchasing
         public DbSet<Supplier> Suppliers => Set<Supplier>();
@@ -77,6 +78,9 @@ namespace POS.Entities.Data
         public DbSet<ExpenseCategory> ExpenseCategories => Set<ExpenseCategory>();
         public DbSet<Expense> Expenses => Set<Expense>();
         public DbSet<CashTransaction> CashTransactions => Set<CashTransaction>();
+
+        // Who changed what. Written by SaveChanges; never edited (see ActivityRecorder).
+        public DbSet<ActivityLog> ActivityLogs => Set<ActivityLog>();
         public DbSet<DailyCashClosing> DailyCashClosings => Set<DailyCashClosing>();
         public DbSet<RegisterSession> RegisterSessions => Set<RegisterSession>();
         public DbSet<RegisterCashMovement> RegisterCashMovements => Set<RegisterCashMovement>();
@@ -85,6 +89,7 @@ namespace POS.Entities.Data
         public DbSet<PaymentMethod> PaymentMethods => Set<PaymentMethod>();
         public DbSet<CompanySettings> CompanySettings => Set<CompanySettings>();
         public DbSet<ProductBatch> ProductBatches => Set<ProductBatch>();
+        public DbSet<DocumentNumber> DocumentNumbers => Set<DocumentNumber>();
 
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
@@ -129,6 +134,7 @@ namespace POS.Entities.Data
                 nameof(SaleDetail.Quantity),
                 nameof(PurchaseReturnDetail.Quantity),
                 nameof(SaleReturnDetail.Quantity),
+                nameof(SaleDetail.PiecesPerPack),
                 nameof(StockTransaction.QuantityIn),
                 nameof(StockTransaction.QuantityOut),
                 nameof(StockAdjustmentDetail.SystemQuantity),
@@ -142,6 +148,10 @@ namespace POS.Entities.Data
             {
                 property.SetColumnType(quantityProperties.Contains(property.Name) ? "decimal(18,3)" : "decimal(18,2)");
             }
+
+            // Averages of purchase prices need more than two decimals.
+            modelBuilder.Entity<SaleDetail>().Property(x => x.UnitCost).HasColumnType("decimal(18,4)");
+            modelBuilder.Entity<SaleReturnDetail>().Property(x => x.UnitCost).HasColumnType("decimal(18,4)");
 
             // ---------------------------------------------------------------
             // 2. Global query filters: Tenant isolation, Shop isolation, soft delete.
@@ -205,12 +215,35 @@ namespace POS.Entities.Data
             modelBuilder.Entity<Product>().HasIndex(x => new { x.TenantId, x.ProductCode }).IsUnique();
             modelBuilder.Entity<ProductBarcode>().HasIndex(x => new { x.TenantId, x.Barcode }).IsUnique();
             modelBuilder.Entity<ProductBarcode>().HasIndex(b => new { b.TenantId, b.Barcode }).IsUnique().HasFilter("[DeletedOn] IS NULL");
+            modelBuilder.Entity<ProductPack>(b =>
+            {
+                b.Property(x => x.Name).HasMaxLength(50).IsRequired();
+                b.Property(x => x.Barcode).HasMaxLength(50);
+                b.HasOne(x => x.Product).WithMany(p => p.Packs).HasForeignKey(x => x.ProductId);
+                b.HasIndex(x => new { x.TenantId, x.Barcode }).IsUnique().HasFilter("[Barcode] IS NOT NULL AND [DeletedOn] IS NULL");
+            });
             
             modelBuilder.Entity<Customer>().HasIndex(x => new { x.TenantId, x.Name });
             modelBuilder.Entity<CustomerCredit>().HasIndex(x => new { x.ShopId, x.CreditNo }).IsUnique();
 
             modelBuilder.Entity<Purchase>().HasIndex(x => new { x.ShopId, x.InvoiceNo }).IsUnique();
             modelBuilder.Entity<Sale>().HasIndex(x => new { x.ShopId, x.InvoiceNo }).IsUnique();
+            modelBuilder.Entity<Sale>().HasIndex(x => new { x.ShopId, x.RequestId }).IsUnique().HasFilter("[RequestId] IS NOT NULL");
+            // Speed: the stock sum of a product, undoing the stock of one document, and lists by date.
+            modelBuilder.Entity<StockTransaction>().HasIndex(x => new { x.ShopId, x.ProductId, x.BatchId })
+                .IncludeProperties(x => new { x.QuantityIn, x.QuantityOut, x.TenantId, x.IsActive });
+            modelBuilder.Entity<StockTransaction>().HasIndex(x => x.ReferenceId);
+            modelBuilder.Entity<Sale>().HasIndex(x => new { x.ShopId, x.SaleDate });
+            modelBuilder.Entity<SaleReturn>().HasIndex(x => new { x.ShopId, x.ReturnDate });
+            modelBuilder.Entity<Purchase>().HasIndex(x => new { x.ShopId, x.PurchaseDate });
+
+            modelBuilder.Entity<DocumentNumber>(b =>
+            {
+                b.HasKey(x => new { x.ShopId, x.DocumentType, x.Prefix });
+                b.Property(x => x.DocumentType).HasMaxLength(30);
+                b.Property(x => x.Prefix).HasMaxLength(50);
+            });
+
             modelBuilder.Entity<PurchaseReturn>().HasIndex(x => new { x.ShopId, x.ReturnNo }).IsUnique();
             modelBuilder.Entity<SaleReturn>().HasIndex(x => new { x.ShopId, x.ReturnNo }).IsUnique();
             modelBuilder.Entity<StockAdjustment>().HasIndex(x => new { x.ShopId, x.AdjustmentNo }).IsUnique();
@@ -270,6 +303,22 @@ namespace POS.Entities.Data
             //    so cascading physical deletes would fight that and SQL Server
             //    will also reject some of the multi-path cascade graphs here anyway.
             // ---------------------------------------------------------------
+            // 7. Activity log: no links to other tables, so a deleted record never blocks it and it never blocks one.
+            modelBuilder.Entity<ActivityLog>(b =>
+            {
+                b.Ignore(x => x.Source);
+                b.Property(x => x.UserName).HasMaxLength(100);
+                b.Property(x => x.Action).HasMaxLength(40).IsRequired();
+                b.Property(x => x.Entity).HasMaxLength(60);
+                b.Property(x => x.RecordId).HasMaxLength(40);
+                b.Property(x => x.Record).HasMaxLength(200);
+                b.Property(x => x.Summary).HasMaxLength(500);
+                b.HasIndex(x => new { x.TenantId, x.Time });
+                b.HasIndex(x => new { x.TenantId, x.UserId, x.Time });
+                b.HasIndex(x => new { x.TenantId, x.Action, x.Time });
+                b.HasQueryFilter(x => x.TenantId == CurrentTenantId);
+            });
+
             foreach (var fk in modelBuilder.Model.GetEntityTypes().SelectMany(e => e.GetForeignKeys()))
             {
                 fk.DeleteBehavior = DeleteBehavior.Restrict;
@@ -300,14 +349,59 @@ namespace POS.Entities.Data
 
         public override int SaveChanges()
         {
+            var activity = ActivityRecorder.Collect(this, _currentUser);
             ApplyAuditAndTenantStamping();
-            return base.SaveChanges();
+            if (!activity.HasWork) return base.SaveChanges();
+            if (!activity.NeedsKeys)
+            {
+                ActivityLogs.AddRange(activity.Finish());
+                return base.SaveChanges();
+            }
+
+            // New rows get their ids on insert; their log entries follow in the same transaction.
+            using var own = Database.CurrentTransaction == null && Database.IsRelational() ? Database.BeginTransaction() : null;
+            var count = base.SaveChanges();
+            ActivityLogs.AddRange(activity.Finish());
+            base.SaveChanges();
+            own?.Commit();
+            return count;
         }
 
         public override async Task<int> SaveChangesAsync(CancellationToken cancellationToken = default)
         {
+            var activity = ActivityRecorder.Collect(this, _currentUser);
             ApplyAuditAndTenantStamping();
-            return await base.SaveChangesAsync(cancellationToken);
+            if (!activity.HasWork) return await base.SaveChangesAsync(cancellationToken);
+            if (!activity.NeedsKeys)
+            {
+                ActivityLogs.AddRange(activity.Finish());
+                return await base.SaveChangesAsync(cancellationToken);
+            }
+
+            // New rows get their ids on insert; their log entries follow in the same transaction.
+            await using var own = Database.CurrentTransaction == null && Database.IsRelational()
+                ? await Database.BeginTransactionAsync(cancellationToken) : null;
+            var count = await base.SaveChangesAsync(cancellationToken);
+            ActivityLogs.AddRange(activity.Finish());
+            await base.SaveChangesAsync(cancellationToken);
+            if (own != null) await own.CommitAsync(cancellationToken);
+            return count;
+        }
+
+        /// <summary>
+        /// The only way entries leave the activity log: those older than the owner's setting. Runs straight in the
+        /// database, past SaveChanges, which refuses to change the log.
+        /// </summary>
+        public async Task<int> DeleteActivityBeforeAsync(int tenantId, DateTime before, CancellationToken cancellationToken = default)
+        {
+            var old = ActivityLogs.IgnoreQueryFilters().Where(x => x.TenantId == tenantId && x.Time < before);
+            if (Database.IsRelational()) return await old.ExecuteDeleteAsync(cancellationToken);
+
+            // Test databases without SQL: remove them by hand, without the change tracker.
+            var rows = await old.AsNoTracking().ToListAsync(cancellationToken);
+            foreach (var row in rows) Entry(row).State = EntityState.Deleted;
+            var count = await base.SaveChangesAsync(cancellationToken);
+            return count;
         }
 
         /// <summary>
@@ -320,6 +414,15 @@ namespace POS.Entities.Data
         {
             var now = DateTime.Now;
             var userId = _currentUser.UserId;
+
+            // Events added by a service (a login, a price given at the till).
+            foreach (var log in ChangeTracker.Entries<ActivityLog>().Where(e => e.State == EntityState.Added).Select(e => e.Entity))
+            {
+                if (log.Time == default) log.Time = now;
+                if (log.TenantId <= 0) log.TenantId = _currentUser.TenantId;
+                log.ShopId ??= _currentUser.ShopId;
+                log.UserId ??= userId;
+            }
 
             foreach (var entry in ChangeTracker.Entries<AuditableEntity>())
             {

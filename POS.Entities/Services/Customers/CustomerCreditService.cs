@@ -1,3 +1,4 @@
+using POS.Entities.IServices.Finance;
 using Microsoft.EntityFrameworkCore;
 using POS.DTOs.Common;
 using POS.DTOs.Customers;
@@ -18,11 +19,16 @@ namespace POS.Entities.Services.Customers
     {
         private readonly ApplicationDbContext _db;
         private readonly ICurrentUserService _currentUser;
+        private readonly ITillPeriodService _periods;
+        private readonly IShopLock _shopLock;
 
-        public CustomerCreditService(ApplicationDbContext db, ICurrentUserService currentUser)
+        public CustomerCreditService(
+            ApplicationDbContext db, ICurrentUserService currentUser, ITillPeriodService periods, IShopLock shopLock)
         {
             _db = db;
             _currentUser = currentUser;
+            _periods = periods;
+            _shopLock = shopLock;
         }
 
         private IQueryable<CustomerCreditDto> ProjectToDto() =>
@@ -59,6 +65,16 @@ namespace POS.Entities.Services.Customers
             {
                 var typeStr = query.Type.Value.ToString();
                 q = q.Where(c => c.Type == typeStr);
+            }
+
+            if (!string.IsNullOrWhiteSpace(query.Search))
+            {
+                var text = query.Search.Trim();
+                q = q.Where(c => c.CreditNo.Contains(text) || c.CustomerName.Contains(text)
+                    || (c.CustomerPhone != null && c.CustomerPhone.Contains(text))
+                    || (c.InvoiceNo != null && c.InvoiceNo.Contains(text))
+                    || (c.ReferenceNo != null && c.ReferenceNo.Contains(text))
+                    || (c.Remarks != null && c.Remarks.Contains(text)));
             }
 
             if (!string.IsNullOrWhiteSpace(query.CreditNo))
@@ -113,12 +129,7 @@ namespace POS.Entities.Services.Customers
                 .Include(c => c.Credits)
                 .FirstOrDefaultAsync(c => c.Id == customerId);
 
-            if (customer == null) return 0;
-
-            var totalCredit = customer.Credits.Where(c => c.Type == CustomerCreditType.Credit).Sum(c => c.Amount);
-            var totalPaid = customer.Credits.Where(c => c.Type == CustomerCreditType.Payment).Sum(c => c.Amount);
-
-            return customer.OpeningBalance + totalCredit - totalPaid;
+            return customer == null ? 0 : CustomerAccount.Balance(customer);
         }
 
         public async Task<CustomerCreditDto> CreateAsync(CreateCustomerCreditDto dto)
@@ -129,13 +140,24 @@ namespace POS.Entities.Services.Customers
             if (dto.Amount <= 0)
                 throw new InvalidOperationException("Amount must be greater than zero.");
 
+            if (dto.Type is not (CustomerCreditType.Credit or CustomerCreditType.Payment))
+                throw new InvalidOperationException("Use a sale return to take goods back.");
+
             var shopId = _currentUser.ShopId
                 ?? throw new InvalidOperationException("No shop selected for the current session.");
 
             using var transaction = await _db.Database.BeginTransactionAsync();
             try
             {
-                var creditNo = await GenerateNextCreditNoAsync(shopId, dto.Type);
+                await _shopLock.AcquireAsync(shopId);
+
+                var creditNo = await CustomerAccount.NextNumberAsync(_db, shopId, dto.Type);
+                var method = dto.PaymentMethodId.HasValue
+                    ? await _db.PaymentMethods.FirstOrDefaultAsync(p => p.Id == dto.PaymentMethodId.Value)
+                        ?? throw new InvalidOperationException("The selected payment method does not exist.")
+                    : null;
+                var isCashPayment = dto.Type == CustomerCreditType.Payment && method is { IsCash: true };
+                if (isCashPayment) await _periods.EnsureCanAddAsync(shopId, dto.TransactionDate);
 
                 var credit = new CustomerCredit
                 {
@@ -146,6 +168,7 @@ namespace POS.Entities.Services.Customers
                     Type = dto.Type,
                     Amount = dto.Amount,
                     PaymentMethodId = dto.PaymentMethodId,
+                    RegisterSessionId = isCashPayment ? await _periods.GetOpenShiftIdAsync(shopId) : null,
                     ReferenceNo = dto.ReferenceNo,
                     Remarks = dto.Remarks
                 };
@@ -155,41 +178,34 @@ namespace POS.Entities.Services.Customers
                 // If this is a payment against a specific sale, update the sale's paid/due amounts
                 if (dto.Type == CustomerCreditType.Payment && dto.SaleId.HasValue)
                 {
-                    var sale = await _db.Sales.FirstOrDefaultAsync(s => s.Id == dto.SaleId.Value);
-                    if (sale != null)
-                    {
-                        sale.PaidAmount += dto.Amount;
-                        sale.DueAmount = Math.Max(0, sale.GrandTotal - sale.PaidAmount);
-                        if (sale.PaidAmount > sale.GrandTotal)
-                        {
-                            sale.ChangeAmount = sale.PaidAmount - sale.GrandTotal;
-                        }
-                    }
+                    var sale = await _db.Sales.FirstOrDefaultAsync(s => s.Id == dto.SaleId.Value && s.CustomerId == dto.CustomerId)
+                        ?? throw new InvalidOperationException("The selected invoice does not belong to this customer.");
+                    if (dto.Amount > sale.DueAmount)
+                        throw new InvalidOperationException(
+                            $"Only {sale.DueAmount:0.00} is still due on {sale.InvoiceNo}. To take more, save the payment without an invoice.");
+
+                    sale.PaidAmount += dto.Amount;
+                    sale.DueAmount -= dto.Amount;
                 }
 
-                // If payment method is cash, optionally record CashTransaction
-                if (dto.Type == CustomerCreditType.Payment && dto.PaymentMethodId.HasValue)
+                await _db.SaveChangesAsync(); // gives the credit its id
+
+                if (isCashPayment)
                 {
-                    var pm = await _db.PaymentMethods.FirstOrDefaultAsync(p => p.Id == dto.PaymentMethodId.Value);
-                    if (pm != null && pm.Name.ToLower().Contains("cash"))
+                    _db.CashTransactions.Add(new CashTransaction
                     {
-                        var txnNo = $"CT-{DateTime.Now:yyyyMMddHHmmssfff}";
-                        _db.CashTransactions.Add(new CashTransaction
-                        {
-                            TransactionNo = txnNo,
-                            TransactionDate = dto.TransactionDate,
-                            TransactionType = POS.Entities.Common.CashTransactionType.CASH_IN,
-                            ReferenceId = credit.Id,
-                            ReferenceNo = creditNo,
-                            PaymentMethodId = dto.PaymentMethodId.Value,
-                            AmountIn = dto.Amount,
-                            AmountOut = 0,
-                            Remarks = $"Customer payment from {customer.Name} ({creditNo})"
-                        });
-                    }
+                        TransactionNo = $"CT-{DateTime.Now:yyyyMMddHHmmssfff}",
+                        TransactionDate = dto.TransactionDate,
+                        TransactionType = POS.Entities.Common.CashTransactionType.CASH_IN,
+                        ReferenceId = credit.Id,
+                        ReferenceNo = creditNo,
+                        PaymentMethodId = method!.Id,
+                        AmountIn = dto.Amount,
+                        AmountOut = 0,
+                        Remarks = $"Customer payment from {customer.Name} ({creditNo})"
+                    });
+                    await _db.SaveChangesAsync();
                 }
-
-                await _db.SaveChangesAsync();
                 await transaction.CommitAsync();
 
                 return await GetByIdAsync(credit.Id)
@@ -204,12 +220,23 @@ namespace POS.Entities.Services.Customers
 
         public async Task DeleteAsync(int id)
         {
-            var credit = await _db.CustomerCredits.FirstOrDefaultAsync(c => c.Id == id)
+            var shopId = await _db.CustomerCredits.Where(c => c.Id == id).Select(c => (int?)c.ShopId).FirstOrDefaultAsync()
                 ?? throw new KeyNotFoundException($"Customer credit record {id} not found.");
 
             using var transaction = await _db.Database.BeginTransactionAsync();
             try
             {
+                await _shopLock.AcquireAsync(shopId);
+                var credit = await _db.CustomerCredits.FirstOrDefaultAsync(c => c.Id == id)
+                    ?? throw new KeyNotFoundException($"Customer credit record {id} not found.");
+
+                if (credit.Type == CustomerCreditType.Return)
+                    throw new InvalidOperationException("This was created by a sale return. Change or delete that return instead.");
+                if (credit.Type == CustomerCreditType.Credit && credit.SaleId.HasValue)
+                    throw new InvalidOperationException("This was created by a sale. Change or delete that sale instead.");
+                if (credit.Type == CustomerCreditType.Payment && await _periods.IsCashAsync(credit.PaymentMethodId))
+                    await _periods.EnsureCanChangeAsync(shopId, credit.TransactionDate, credit.RegisterSessionId);
+
                 // If it was a payment on a specific sale, reverse it
                 if (credit.Type == CustomerCreditType.Payment && credit.SaleId.HasValue)
                 {
@@ -217,7 +244,8 @@ namespace POS.Entities.Services.Customers
                     if (sale != null)
                     {
                         sale.PaidAmount = Math.Max(0, sale.PaidAmount - credit.Amount);
-                        sale.DueAmount = Math.Max(0, sale.GrandTotal - sale.PaidAmount);
+                        var dueReduced = await _db.SaleReturns.Where(r => r.SaleId == sale.Id).SumAsync(r => r.DueReduced);
+                        sale.DueAmount = Math.Max(0, sale.GrandTotal - sale.PaidAmount - dueReduced);
                     }
                 }
 
@@ -236,27 +264,6 @@ namespace POS.Entities.Services.Customers
                 await transaction.RollbackAsync();
                 throw;
             }
-        }
-
-        private async Task<string> GenerateNextCreditNoAsync(int shopId, CustomerCreditType type)
-        {
-            var prefix = type == CustomerCreditType.Payment ? "CPY" : "CCR";
-            var latest = await _db.CustomerCredits
-                .IgnoreQueryFilters()
-                .Where(c => c.ShopId == shopId && c.CreditNo.StartsWith(prefix))
-                .OrderByDescending(c => c.Id)
-                .Select(c => c.CreditNo)
-                .FirstOrDefaultAsync();
-
-            var nextNum = 1;
-            if (latest != null && latest.Length > 4)
-            {
-                var suffix = latest.Substring(4); // e.g. "00001"
-                if (int.TryParse(suffix, out var num))
-                    nextNum = num + 1;
-            }
-
-            return $"{prefix}-{nextNum:D5}";
         }
     }
 }

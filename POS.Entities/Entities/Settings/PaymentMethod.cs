@@ -6,5 +6,7 @@ namespace POS.Entities.Settings
     public class PaymentMethod : TenantAuditableEntity
     {
         public string Name { get; set; } = default!;
+        /// <summary>Money taken with this method goes into the cash drawer.</summary>
+        public bool IsCash { get; set; }
     }
 }

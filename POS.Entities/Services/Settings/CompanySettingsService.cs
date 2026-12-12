@@ -24,17 +24,12 @@ namespace POS.Entities.Services.Settings
             // Global query filters automatically scope this to the current Tenant
             var settings = await _db.CompanySettings.FirstOrDefaultAsync();
 
-            if (settings == null)
+            // Reading never writes: two pages loading at once used to add the settings twice. Saving them adds them.
+            settings ??= new CompanySettings
             {
-                settings = new CompanySettings
-                {
-                    CompanyName = "My Company",
-                    Currency = "PKR"
-                };
-
-                _db.CompanySettings.Add(settings);
-                await _db.SaveChangesAsync();
-            }
+                CompanyName = "My Company",
+                Currency = "PKR"
+            };
 
             return new CompanySettingsDto
             {
@@ -47,7 +42,34 @@ namespace POS.Entities.Services.Settings
                 Currency = settings.Currency,
                 ReceiptHeader = settings.ReceiptHeader,
                 ReceiptFooter = settings.ReceiptFooter,
-                LogoPath = settings.LogoPath
+                LogoPath = settings.LogoPath,
+                MaxDiscountPercent = settings.MaxDiscountPercent,
+                ActivityLogMonths = settings.ActivityLogMonths
+            };
+        }
+
+        public async Task<PrintHeaderDto> GetPrintHeaderAsync()
+        {
+            var company = await GetAsync();
+            var shop = _currentUser.ShopId is int shopId
+                ? await _db.Shops.Where(s => s.Id == shopId && s.IsActive)
+                    .Select(s => new { s.Name, s.Address, s.City, s.ContactNo, s.Logo })
+                    .FirstOrDefaultAsync()
+                : null;
+
+            var shopAddress = string.Join(", ", new[] { shop?.Address, shop?.City }.Where(p => !string.IsNullOrWhiteSpace(p)));
+            return new PrintHeaderDto
+            {
+                BusinessName = company.CompanyName,
+                ShopName = shop?.Name,
+                Address = shopAddress != "" ? shopAddress : company.Address,
+                ContactNo = string.IsNullOrWhiteSpace(shop?.ContactNo) ? company.ContactNo : shop.ContactNo,
+                Email = company.Email,
+                TaxNumber = company.TaxNumber,
+                Currency = company.Currency,
+                ReceiptHeader = company.ReceiptHeader,
+                ReceiptFooter = company.ReceiptFooter,
+                Logo = shop?.Logo ?? company.LogoPath
             };
         }
 
@@ -69,7 +91,9 @@ namespace POS.Entities.Services.Settings
             settings.Currency = dto.Currency;
             settings.ReceiptHeader = dto.ReceiptHeader;
             settings.ReceiptFooter = dto.ReceiptFooter;
-            settings.LogoPath = dto.LogoPath;
+            settings.LogoPath = LogoImage.Clean(dto.LogoPath);
+            settings.MaxDiscountPercent = dto.MaxDiscountPercent is >= 0 and < 100 ? dto.MaxDiscountPercent : null;
+            if (dto.ActivityLogMonths.HasValue) settings.ActivityLogMonths = Math.Clamp(dto.ActivityLogMonths.Value, 1, 120);
 
             await _db.SaveChangesAsync();
 
@@ -84,7 +108,9 @@ namespace POS.Entities.Services.Settings
                 Currency = settings.Currency,
                 ReceiptHeader = settings.ReceiptHeader,
                 ReceiptFooter = settings.ReceiptFooter,
-                LogoPath = settings.LogoPath
+                LogoPath = settings.LogoPath,
+                MaxDiscountPercent = settings.MaxDiscountPercent,
+                ActivityLogMonths = settings.ActivityLogMonths
             };
         }
     }

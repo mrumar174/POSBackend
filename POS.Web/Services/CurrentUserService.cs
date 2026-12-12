@@ -31,6 +31,10 @@ namespace POS.Web.Services
 
         public bool IsAuthenticated => Principal?.Identity?.IsAuthenticated ?? false;
 
-        public bool IsPlatformAdmin => Principal?.IsInRole("PlatformAdmin") ?? false;
+        // Based on a permission, not a role name: any tenant can create a role called "PlatformAdmin".
+        public bool IsPlatformAdmin => HasPermission(PlatformPermissions.ManageTenants);
+
+        public bool HasPermission(string permission) =>
+            Principal?.HasClaim("permission", permission) ?? false;
     }
 }

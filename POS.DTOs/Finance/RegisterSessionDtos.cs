@@ -89,6 +89,10 @@ namespace POS.DTOs.Finance
         // Cash Drawer Reconciliation
         public decimal OpeningFloat { get; set; }
         public decimal CashSalesNet { get; set; }
+        public decimal CustomerPayments { get; set; }
+        public decimal CashRefunds { get; set; }
+        public decimal CashExpenses { get; set; }
+        public decimal SupplierPayments { get; set; }
         public decimal TotalCashIn { get; set; }
         public decimal TotalCashOut { get; set; }
         public decimal ExpectedCash { get; set; }
@@ -101,6 +105,7 @@ namespace POS.DTOs.Finance
         public decimal TotalDiscounts { get; set; }
         public decimal TotalTax { get; set; }
         public decimal NetSales { get; set; }
+        public decimal TotalReturns { get; set; }
         public decimal TotalPaid { get; set; }
         public decimal TotalCreditDue { get; set; }
 

@@ -1,16 +1,18 @@
 ﻿using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using POS.DTOs.Tenancy;
+using POS.Entities.Common;
 using POS.Entities.Entities.Tenancy;
 using POS.Entities.IServices.Tenancy;
+using POS.Web.Authorization;
 
 namespace POS.Web.Controllers.Tenancy
 {
-    // NOTE: Tenant management is platform-admin territory. Once you have a
-    // "SuperAdmin" role/policy, lock GetAll/Update/Delete down with it —
-    // right now any authenticated user from any tenant can call them.
+    // Tenant management is for the platform owner only. Public signup does not use this
+    // controller; it goes through POST /api/Auth/signup.
     [ApiController]
-    //[Authorize]
+    [Authorize]
+    [RequirePermission(PlatformPermissions.ManageTenants)]
     [Route("api/[controller]")]
     public class TenantsController : ControllerBase
     {
@@ -21,7 +23,6 @@ namespace POS.Web.Controllers.Tenancy
             _tenantService = tenantService;
         }
 
-        [AllowAnonymous] // signup flow: a brand-new tenant has no token yet
         [HttpPost]
         public async Task<ActionResult<TenantDto>> Create(CreateTenantDto dto)
         {

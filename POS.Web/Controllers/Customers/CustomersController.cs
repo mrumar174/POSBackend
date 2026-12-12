@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using POS.Web.Authorization;
 using POS.DTOs.Customers;
 using POS.Entities.IServices.Customers;
 using System;
@@ -49,6 +50,7 @@ namespace POS.Web.Controllers
             }
         }
 
+        [RequirePermission("Customers.Create")]
         [HttpPost]
         [ProducesResponseType(typeof(CustomerDto), StatusCodes.Status201Created)]
         [ProducesResponseType(StatusCodes.Status400BadRequest)]
@@ -65,6 +67,7 @@ namespace POS.Web.Controllers
             }
         }
 
+        [RequirePermission("Customers.Edit")]
         [HttpPut("{id:int}")]
         [ProducesResponseType(typeof(CustomerDto), StatusCodes.Status200OK)]
         [ProducesResponseType(StatusCodes.Status400BadRequest)]
@@ -81,6 +84,7 @@ namespace POS.Web.Controllers
             catch (InvalidOperationException ex) { return BadRequest(new { message = ex.Message }); }
         }
 
+        [RequirePermission("Customers.Delete")]
         [HttpDelete("{id:int}")]
         [ProducesResponseType(StatusCodes.Status204NoContent)]
         [ProducesResponseType(StatusCodes.Status400BadRequest)]

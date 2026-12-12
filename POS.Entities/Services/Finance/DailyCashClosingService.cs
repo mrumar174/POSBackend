@@ -17,11 +17,13 @@ namespace POS.Entities.Services.Finance
     {
         private readonly ApplicationDbContext _db;
         private readonly ICurrentUserService _currentUser;
+        private readonly ICashSummaryService _cash;
 
-        public DailyCashClosingService(ApplicationDbContext db, ICurrentUserService currentUser)
+        public DailyCashClosingService(ApplicationDbContext db, ICurrentUserService currentUser, ICashSummaryService cash)
         {
             _db = db;
             _currentUser = currentUser;
+            _cash = cash;
         }
 
         // ---------- projections ----------
@@ -41,8 +43,10 @@ namespace POS.Entities.Services.Finance
         };
         private static readonly Func<DailyCashClosing, DailyCashClosingDto> ToDto = ToDtoExpr.Compile();
 
+        // Cash only: what was sold or spent by card, transfer or on credit never reaches the drawer.
         private sealed record DayTotals(decimal Sales, decimal Expenses, decimal OtherIn, decimal OtherOut)
         {
+            public CashSummary? Parts { get; init; }
             public decimal CashIn => Sales + OtherIn;
             public decimal CashOut => Expenses + OtherOut;
         }
@@ -164,8 +168,7 @@ namespace POS.Entities.Services.Finance
         // ---------- helpers ----------
         private int RequireShopId() => _currentUser.ShopId ?? throw new InvalidOperationException("No shop selected.");
 
-        // The browser sends UTC midnight of the picked date; this recovers the calendar date whatever the server's time zone.
-        private static DateTime ToDay(DateTime d) => d.Kind == DateTimeKind.Unspecified ? d.Date : d.ToUniversalTime().Date;
+        private static DateTime ToDay(DateTime d) => TillPeriodService.ToDay(d);
 
         private static DateTime ValidateDate(DateTime date)
         {
@@ -205,37 +208,8 @@ namespace POS.Entities.Services.Finance
 
         private async Task<DayTotals> SumDayAsync(int shopId, DateTime day)
         {
-            var next = day.AddDays(1);
-
-            // Per your spec: GrandTotal. (Cash actually collected would be PaidAmount - ChangeAmount.)
-            var sales = await _db.Sales.AsNoTracking()
-                .Where(s => s.ShopId == shopId && s.Status == SaleStatus.Completed && s.SaleDate >= day && s.SaleDate < next)
-                .SumAsync(s => (decimal?)s.GrandTotal) ?? 0m;
-
-            var expenses = await _db.Expenses.AsNoTracking()
-                .Where(e => e.ShopId == shopId && e.ExpenseDate >= day && e.ExpenseDate < next)
-                .SumAsync(e => (decimal?)e.Amount) ?? 0m;
-
-            var cash = await _db.CashTransactions.AsNoTracking()
-                .Where(c => c.ShopId == shopId && c.TransactionDate >= day && c.TransactionDate < next)
-                .GroupBy(c => c.TransactionType)
-                .Select(g => new
-                {
-                    Type = g.Key,
-                    AmountIn = g.Sum(x => x.AmountIn),
-                    AmountOut = g.Sum(x => x.AmountOut)
-                })
-                .ToListAsync();
-
-            var otherIn = cash
-                .Where(x => CashTransactionRules.IsInflow(x.Type))
-                .Sum(x => x.AmountIn);
-
-            var otherOut = cash
-                .Where(x => CashTransactionRules.IsOutflow(x.Type))
-                .Sum(x => x.AmountOut);
-
-            return new DayTotals(sales, expenses, otherIn, otherOut);
+            var cash = await _cash.ForDayAsync(shopId, day);
+            return new DayTotals(cash.CashSales, cash.Expenses, cash.CashIn - cash.CashSales, cash.CashOut - cash.Expenses) { Parts = cash };
         }
 
         private static DailyCashClosingPreviewDto BuildPreview(
@@ -250,6 +224,11 @@ namespace POS.Entities.Services.Finance
                 TotalExpenses = t.Expenses,
                 OtherCashOut = t.OtherOut,
                 TotalCashOut = t.CashOut,
+                CustomerPayments = t.Parts?.CustomerPayments ?? 0,
+                ManualCashIn = t.Parts?.ManualIn ?? 0,
+                CashRefunds = t.Parts?.Refunds ?? 0,
+                SupplierPayments = t.Parts?.SupplierPayments ?? 0,
+                ManualCashOut = t.Parts?.ManualOut ?? 0,
                 ClosingBalance = opening + t.CashIn - t.CashOut,
                 AlreadyClosed = alreadyClosed,
                 CanClose = blockedReason is null,

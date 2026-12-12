@@ -3,6 +3,7 @@ using POS.Entities.Common;
 
 namespace POS.Entities.Inventory
 {
+    [NotLogged]
     public class StockAdjustmentDetail : ShopAuditableEntity
     {
         public int StockAdjustmentId { get; set; }

@@ -3,6 +3,8 @@ using POS.Entities.Catalog;
 using POS.Entities.Common;
 using POS.Entities.Entities.Catalog;
 
+[NotLogged]
+
 public class StockTransaction : ShopAuditableEntity
 {
     public int ProductId { get; set; }

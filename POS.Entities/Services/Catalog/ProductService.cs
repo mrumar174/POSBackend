@@ -24,8 +24,11 @@ namespace POS.Entities.Services
 
         // Manual projection: ProductDto flattens Category/Brand/Unit names,
         // so this stays explicit rather than relying on AutoMapper naming.
-        private IQueryable<ProductDto> ProjectToDto() =>
-            _db.Products
+        private IQueryable<ProductDto> ProjectToDto()
+        {
+            var canSeeCost = CanSeeCost();
+
+            return _db.Products
                 .Include(p => p.Category)
                 .Include(p => p.Brand)
                 .Include(p => p.Unit)
@@ -47,7 +50,7 @@ namespace POS.Entities.Services
                     UnitId = p.UnitId,
                     UnitName = p.Unit.Name,
 
-                    PurchasePrice = p.PurchasePrice,
+                    PurchasePrice = canSeeCost ? p.PurchasePrice : 0,
                     SalePrice = p.SalePrice,
                     MinimumStock = p.MinimumStock,
                     Description = p.Description,
@@ -55,10 +58,34 @@ namespace POS.Entities.Services
                     Barcodes = p.Barcodes
                         .Select(b => b.Barcode)
                         .ToList(),
+                    Packs = p.Packs
+                        .OrderBy(k => k.PiecesPerPack)
+                        .Select(k => new ProductPackDto
+                        {
+                            Id = k.Id,
+                            Name = k.Name,
+                            PiecesPerPack = k.PiecesPerPack,
+                            Barcode = k.Barcode,
+                            SalePrice = k.SalePrice
+                        })
+                        .ToList(),
                     TrackBatch = p.TrackBatch,
                     TrackExpiry = p.TrackExpiry,
                     ExpiryAlertDays = p.ExpiryAlertDays,
                 });
+        }
+
+        // Cashiers get 0 instead of the purchase price. Everyone who edits products must see
+        // the real value, otherwise saving the form would overwrite it with 0.
+        private static readonly string[] CostPermissions =
+        {
+            "Products.Create", "Products.Edit",
+            "Purchases.View", "Purchases.Create", "Purchases.Edit",
+            "PurchaseReturns.Create", "PurchaseReturns.Edit",
+            "Reports.Profit"
+        };
+
+        private bool CanSeeCost() => CostPermissions.Any(_currentUser.HasPermission);
 
         public async Task<List<ProductDto>> GetAllAsync()
             => await ProjectToDto()
@@ -79,6 +106,7 @@ namespace POS.Entities.Services
             await ValidateBarcodesUniqueAsync(
                 dto.Barcodes,
                 excludingProductId: null);
+            await ValidatePacksAsync(dto.Packs, dto.Barcodes, productId: null);
 
             // Generate product code automatically.
             var productCode = await GenerateNextProductCodeAsync();
@@ -97,6 +125,7 @@ namespace POS.Entities.Services
             };
 
             product.Barcodes = BuildBarcodeEntities(dto.Barcodes);
+            SyncPacks(product, dto.Packs);
 
             _db.Products.Add(product);
 
@@ -111,6 +140,7 @@ namespace POS.Entities.Services
         {
             var product = await _db.Products
                 .Include(p => p.Barcodes)
+                .Include(p => p.Packs)
                 .FirstOrDefaultAsync(p => p.Id == dto.Id)
                 ?? throw new KeyNotFoundException(
                     $"Product {dto.Id} not found.");
@@ -123,6 +153,7 @@ namespace POS.Entities.Services
             await ValidateBarcodesUniqueAsync(
                 dto.Barcodes,
                 excludingProductId: dto.Id);
+            await ValidatePacksAsync(dto.Packs, dto.Barcodes, productId: dto.Id);
             await ValidateTrackingChangeAsync(product, dto.TrackBatch, dto.TrackExpiry);
 
             product.TrackBatch = dto.TrackBatch;
@@ -140,6 +171,7 @@ namespace POS.Entities.Services
             product.Description = dto.Description;
 
             SyncBarcodes(product, dto.Barcodes);
+            SyncPacks(product, dto.Packs);
 
             await _db.SaveChangesAsync();
 
@@ -207,6 +239,14 @@ namespace POS.Entities.Services
                     ))
                 .Select(pb => pb.Barcode)
                 .ToListAsync();
+
+            conflicting.AddRange(await _db.ProductPacks
+                .Where(k =>
+                    k.Barcode != null &&
+                    cleaned.Contains(k.Barcode.ToLower()) &&
+                    (excludingProductId == null || k.ProductId != excludingProductId))
+                .Select(k => k.Barcode!)
+                .ToListAsync());
 
             if (conflicting.Any())
             {
@@ -406,6 +446,79 @@ namespace POS.Entities.Services
                     "Cannot turn off batch/expiry tracking while batches still hold stock.");
         }
         // Keeps unchanged barcodes, removes dropped ones, adds new ones.
+        /// <summary>Names, pieces and barcodes of the packs. A pack barcode is unique among all barcodes.</summary>
+        private async Task ValidatePacksAsync(List<ProductPackDto>? packs, List<string>? productBarcodes, int? productId)
+        {
+            if (packs == null || packs.Count == 0) return;
+
+            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var codes = new HashSet<string>(
+                (productBarcodes ?? []).Where(b => !string.IsNullOrWhiteSpace(b)).Select(b => b.Trim()),
+                StringComparer.OrdinalIgnoreCase);
+
+            foreach (var pack in packs)
+            {
+                var name = pack.Name?.Trim();
+                if (string.IsNullOrEmpty(name))
+                    throw new InvalidOperationException("Every pack needs a name, such as Carton or Dozen.");
+                if (name.Length > 50)
+                    throw new InvalidOperationException($"The pack name '{name}' is longer than 50 characters.");
+                if (!names.Add(name))
+                    throw new InvalidOperationException($"Two packs are called '{name}'.");
+                if (pack.PiecesPerPack < 2 || pack.PiecesPerPack > 100_000 || pack.PiecesPerPack != Math.Floor(pack.PiecesPerPack))
+                    throw new InvalidOperationException($"The pieces in '{name}' must be a whole number of 2 or more.");
+                if (pack.SalePrice < 0)
+                    throw new InvalidOperationException($"The price of '{name}' cannot be below 0.");
+
+                var code = pack.Barcode?.Trim();
+                if (string.IsNullOrEmpty(code)) continue;
+                if (code.Length > 50)
+                    throw new InvalidOperationException($"The barcode of '{name}' is longer than 50 characters.");
+                if (!codes.Add(code))
+                    throw new InvalidOperationException($"Barcode {code} is used twice on this product.");
+            }
+
+            var packCodes = packs.Select(p => p.Barcode?.Trim().ToLower()).Where(c => !string.IsNullOrEmpty(c)).Select(c => c!).ToList();
+            if (packCodes.Count == 0) return;
+
+            var used = await _db.ProductBarcodes
+                .Where(b => packCodes.Contains(b.Barcode.ToLower()) && (productId == null || b.ProductId != productId))
+                .Select(b => b.Barcode)
+                .ToListAsync();
+            used.AddRange(await _db.ProductPacks
+                .Where(k => k.Barcode != null && packCodes.Contains(k.Barcode.ToLower()) && (productId == null || k.ProductId != productId))
+                .Select(k => k.Barcode!)
+                .ToListAsync());
+            if (used.Count > 0)
+                throw new InvalidOperationException($"Barcode(s) already in use: {string.Join(", ", used.Distinct())}");
+        }
+
+        /// <summary>Old bills keep their own pieces per pack, so a pack can be changed or removed at any time.</summary>
+        private void SyncPacks(Product product, List<ProductPackDto>? packs)
+        {
+            if (packs == null) return;
+
+            var keep = packs.Where(p => p.Id != 0).Select(p => p.Id).ToHashSet();
+            foreach (var removed in product.Packs.Where(k => k.Id != 0 && !keep.Contains(k.Id)).ToList())
+                _db.ProductPacks.Remove(removed); // soft delete: old bills still point to it
+
+            foreach (var dto in packs)
+            {
+                var pack = dto.Id == 0 ? null
+                    : product.Packs.FirstOrDefault(k => k.Id == dto.Id)
+                      ?? throw new InvalidOperationException("One of the packs belongs to another product.");
+                if (pack == null)
+                {
+                    pack = new ProductPack();
+                    product.Packs.Add(pack);
+                }
+                pack.Name = dto.Name.Trim();
+                pack.PiecesPerPack = dto.PiecesPerPack;
+                pack.Barcode = string.IsNullOrWhiteSpace(dto.Barcode) ? null : dto.Barcode.Trim();
+                pack.SalePrice = dto.SalePrice;
+            }
+        }
+
         private void SyncBarcodes(Product product, List<string>? input)
         {
             var wanted = (input ?? new List<string>())

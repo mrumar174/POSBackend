@@ -13,11 +13,13 @@ namespace POS.Entities.Services
     {
         private readonly ApplicationDbContext _db;
         private readonly ICurrentUserService _currentUser;
+        private readonly IShopLock _shopLock;
 
-        public StockService(ApplicationDbContext db, ICurrentUserService currentUser)
+        public StockService(ApplicationDbContext db, ICurrentUserService currentUser, IShopLock shopLock)
         {
             _db = db;
             _currentUser = currentUser;
+            _shopLock = shopLock;
         }
 
         // ==========================================
@@ -88,8 +90,21 @@ namespace POS.Entities.Services
                     }).ToList()
                 });
 
-        public async Task<List<StockAdjustmentDto>> GetAllAdjustmentsAsync()
-            => await ProjectAdjustmentToDto().OrderByDescending(a => a.AdjustmentDate).ThenByDescending(a => a.Id).ToListAsync();
+        public async Task<PagedResultDto<StockAdjustmentDto>> SearchAdjustmentsAsync(DocumentQueryDto query)
+        {
+            var q = ProjectAdjustmentToDto();
+
+            if (!string.IsNullOrWhiteSpace(query.Search))
+            {
+                var text = query.Search.Trim();
+                q = q.Where(a => a.AdjustmentNo.Contains(text) || a.Reason.Contains(text));
+            }
+            if (query.FromDate.HasValue) q = q.Where(a => a.AdjustmentDate >= query.FromDate.Value.Date);
+            if (query.ToDate.HasValue) q = q.Where(a => a.AdjustmentDate < query.ToDate.Value.Date.AddDays(1));
+
+            return await q.OrderByDescending(a => a.AdjustmentDate).ThenByDescending(a => a.Id)
+                .ToPagedAsync(query.Page, query.PageSize);
+        }
 
         public async Task<StockAdjustmentDto?> GetAdjustmentByIdAsync(int id)
             => await ProjectAdjustmentToDto().FirstOrDefaultAsync(a => a.Id == id);
@@ -98,22 +113,23 @@ namespace POS.Entities.Services
         {
             ValidateItems(dto.Items);
             var shopId = _currentUser.ShopId ?? throw new InvalidOperationException("No shop selected.");
-            var adjustmentNo = await GenerateNextAdjustmentNoAsync(shopId);
 
             using var transaction = await _db.Database.BeginTransactionAsync();
             try
             {
+                await _shopLock.AcquireAsync(shopId);
                 var adjustment = new StockAdjustment
                 {
-                    AdjustmentNo = adjustmentNo,
+                    AdjustmentNo = await GenerateNextAdjustmentNoAsync(shopId),
                     AdjustmentDate = dto.AdjustmentDate,
                     Reason = dto.Reason,
                     Remarks = dto.Remarks
                 };
 
-                await PopulateDetailsAndStockAsync(adjustment, dto.Items);
-
                 _db.StockAdjustments.Add(adjustment);
+                await _db.SaveChangesAsync(); // the stock rows below point to this id
+
+                await PopulateDetailsAndStockAsync(adjustment, dto.Items);
                 await _db.SaveChangesAsync();
                 await transaction.CommitAsync();
 
@@ -128,14 +144,10 @@ namespace POS.Entities.Services
 
         public async Task<StockAdjustmentDto> UpdateAdjustmentAsync(int id, CreateStockAdjustmentDto dto)
         {
-            var adjustment = await _db.StockAdjustments
-                .Include(a => a.StockAdjustmentDetails)
-                .FirstOrDefaultAsync(a => a.Id == id)
-                ?? throw new KeyNotFoundException($"Adjustment {id} not found.");
-
             ValidateItems(dto.Items);
 
             using var transaction = await _db.Database.BeginTransactionAsync();
+            var adjustment = await LockAndLoadAdjustmentAsync(id);
             try
             {
                 // Reverse old stock impact
@@ -153,7 +165,8 @@ namespace POS.Entities.Services
                 adjustment.Reason = dto.Reason;
                 adjustment.Remarks = dto.Remarks;
 
-                // Re-apply with current stock values
+                // Save the reversal first, so the current stock below no longer contains it
+                await _db.SaveChangesAsync();
                 await PopulateDetailsAndStockAsync(adjustment, dto.Items);
 
                 await _db.SaveChangesAsync();
@@ -170,12 +183,8 @@ namespace POS.Entities.Services
 
         public async Task DeleteAdjustmentAsync(int id)
         {
-            var adjustment = await _db.StockAdjustments
-                .Include(a => a.StockAdjustmentDetails)
-                .FirstOrDefaultAsync(a => a.Id == id)
-                ?? throw new KeyNotFoundException($"Adjustment {id} not found.");
-
             using var transaction = await _db.Database.BeginTransactionAsync();
+            var adjustment = await LockAndLoadAdjustmentAsync(id);
             try
             {
                 var stockRows = await _db.StockTransactions
@@ -194,6 +203,18 @@ namespace POS.Entities.Services
                 await transaction.RollbackAsync();
                 throw;
             }
+        }
+
+        private async Task<StockAdjustment> LockAndLoadAdjustmentAsync(int id)
+        {
+            var shopId = await _db.StockAdjustments.Where(a => a.Id == id).Select(a => (int?)a.ShopId).FirstOrDefaultAsync()
+                ?? throw new KeyNotFoundException($"Adjustment {id} not found.");
+            await _shopLock.AcquireAsync(shopId);
+
+            return await _db.StockAdjustments
+                .Include(a => a.StockAdjustmentDetails)
+                .FirstOrDefaultAsync(a => a.Id == id)
+                ?? throw new KeyNotFoundException($"Adjustment {id} not found.");
         }
 
         private async Task PopulateDetailsAndStockAsync(StockAdjustment adjustment, List<CreateStockAdjustmentDetailDto> items)
@@ -245,25 +266,8 @@ namespace POS.Entities.Services
 
         private async Task<string> GenerateNextAdjustmentNoAsync(int shopId)
         {
-            var shop = await _db.Shops.IgnoreQueryFilters().FirstOrDefaultAsync(s => s.Id == shopId)
-                ?? throw new InvalidOperationException("Shop not found.");
-
-            var prefix = "ADJ";
-            var adjNos = await _db.StockAdjustments
-                .IgnoreQueryFilters()
-                .Where(a => a.ShopId == shopId)
-                .Select(a => a.AdjustmentNo)
-                .ToListAsync();
-
-            var maxNumber = 0;
-            var searchPrefix = prefix + "-";
-            foreach (var no in adjNos)
-            {
-                if (no.StartsWith(searchPrefix) && int.TryParse(no.AsSpan(searchPrefix.Length), out var num) && num > maxNumber)
-                    maxNumber = num;
-            }
-
-            return $"{prefix}-{(maxNumber + 1):D5}";
+            return await DocumentNumbers.NextAsync(_db, shopId, "StockAdjustment", "ADJ",
+                _db.StockAdjustments.IgnoreQueryFilters().Where(x => x.ShopId == shopId).Select(x => x.AdjustmentNo));
         }
         public async Task<Dictionary<int, decimal>> GetStockDictionaryAsync()
         {
